@@ -35,6 +35,36 @@ framework. Beta churn is accepted.
 
 Goals
 
+- G0. **Keep what makes the bash tool useful.** The port is judged first on
+  this, before any new feature:
+  - **Hands-off queue work.** Tasks are claimed, run, graded against their
+    acceptance criteria, retried with the evaluator's feedback, and parked in
+    `review/` only when a human is really needed. Dependency chains run in
+    order. Running on a timer, unattended.
+  - **Nothing is lost when a provider is down.** A login/auth failure pauses
+    only that runner (per-runner cooldown) and the queue resumes on its own
+    when credentials work again. Deferrals (auth failure, busy project,
+    timeout, missing precondition, grader down) cost no retry. A finished
+    run whose grader was down is graded later, never run twice. **New:**
+    the same pause-and-resume applies when a provider reports a usage or
+    rate limit ("tokens are back" at the reset time it gives, else after the
+    cooldown). The bash tool has no such detection today: a usage limit
+    currently looks like a failed run.
+  - **The human gate.** Agent-written tasks wait in `backlog-for-review/`
+    until a human approves them.
+  - **Dashboards.** `dtask` (queues, running, blocked chains, review,
+    per-runner pause banners, preconditions, WORKTREES, AGENTS, recent
+    activity) and `dtask -w` keep working in the terminal, with the same
+    information; the app shows the same, never a different classification
+    (one shared rule, as `blocked_inbox_tasks` is today).
+  - **Records and help.** `DONE.md` and result files with token usage,
+    follow-up suggestions, drafted fixes for `review/` tasks
+    (`ai-propose`), project history (`ai-history`), asking an agent
+    (`ai-ask`).
+  - **Recurring work.** `ai-scheduled` jobs (template, monitor, planner),
+    agents and routines with their permission model and memory.
+  - **Plain markdown on disk**, editable with any program, readable with
+    `cat`.
 - G1. One Rust binary `ai` that is a Laravel Rust app: no argument starts the
   server, a command name runs a CLI command.
 - G2. **CLI parity.** Every bash script, flag and exit code keeps working via
@@ -45,14 +75,23 @@ Goals
   program. Same directories, same file formats, same lock files, same state
   files. The bash tool and the new binary can run against one tree at the same
   time during a migration.
-- G4. Runs on macOS and Linux.
+- G4. **macOS and Linux are both first-class from phase 1**: the CLI, the
+  headless server and the desktop app (Tauri builds for both). Teammates on
+  Linux use the same binary. CI builds and tests on both.
 - G5. Mac app: Tasks tab, Bots tab, live chat with takeover, branch sidebar.
 - G6. Architecture ready for remote hosts (phase 6), without building them
   first.
 
 Non-goals (for now)
 
-- Windows.
+- Windows. Rust itself compiles for Windows, but this engine is Unix by
+  nature: `flock(2)` locks shared with the bash tool, detached `setsid`
+  processes, Unix sockets for takeover, PTYs, bash shell providers, and
+  `## Test Command` / `## Worktree Setup` lines that are shell scripts
+  written for Linux/macOS. A Windows port would mean replacing each of
+  those, plus WSL-or-not decisions for every project. Not planned; the
+  Unix-specific parts stay behind small modules (`locks`, `process`,
+  `pty`) so it stays possible.
 - A multi-user/team server. One user per install; remote hosts are that same
   user's machines.
 - Replacing the vendor CLIs (`claude`, `grok`, `codex`). Providers still shell
@@ -418,7 +457,7 @@ and runs are addressed by `(host, task)`.
    sidecar with `public/` and `resources/views/` bundled as resources
    (`APP_BASE_PATH`); one detached child process writing events and a socket.
    Outcome: go / adjustments to this design.
-1. **Core port + CLI parity.** `crates/core` and the console commands, the
+1. **Core port + CLI parity, macOS and Linux.** `crates/core` and the console commands, the
    shims, the bash tool's tests running against the shims, prompt renders
    compared byte-for-byte with the bash tool on fixtures, a mixed run
    (bash `ai-task` and new `ai task:sweep` on one throwaway tree).
@@ -442,6 +481,12 @@ and runs are addressed by `(host, task)`.
   provider; a Rust `stub` provider exists for `core` unit tests.
 - Prompt goldens: render every prompt in both implementations for a fixture
   tree, `cmp` them.
+- G0 scenarios as end-to-end tests with a stub runner: unattended sweep
+  through a dependency chain, FAIL then retry with feedback then PASS, retries
+  spent to `review/`, auth failure pauses one runner only and the queue
+  resumes after the cooldown, usage limit pauses until the reset time,
+  grader down then grade-only resume, `dtask` output for each state.
+- CI matrix: macOS and Linux for every test.
 - Interop: bash and Rust claiming from one tree, locks respected.
 - `core` unit tests per module, especially every gotcha in §3.
 - Never run against a live `~/tasks/`; tests use temporary trees.
@@ -465,9 +510,10 @@ and runs are addressed by `(host, task)`.
   point at checkouts on the Mac. The existing Linux tree keeps running under
   the bash tool and becomes reachable as a remote host in phase 6. First
   launch imports the bash tool's `config` and the project files the user
-  picks (working directories to be re-pointed), nothing else. Phase 1 builds
-  macOS first; the Linux build and headless scheduler are phase 6 work. The
-  mixed-run interop test runs on Linux CI (or a Mac with GNU tools).
+  picks (working directories to be re-pointed), nothing else. Phase 1
+  builds and tests on macOS and Linux; the headless scheduler (launchd on
+  Mac, cron/systemd timer on Linux) ships with phase 2. The mixed-run
+  interop test runs on Linux CI, where the bash tool works.
 - UI inspired by super.engineering (§5.5). Merge / PR are human-clicked git
   actions in the UI; the engine never merges.
 - Takeover available in chat and in a real terminal (§5.5).
