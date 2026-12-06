@@ -111,10 +111,10 @@ fn runs_in_project_dir_else_home() {
     let body = |p: &str| format!("## Project\n{p}\n\n## Precondition\npwd; false\n");
     let p = task(&t, "a.md", &body("proj"));
     let f = fail_of(precondition_check(&t, &p, 5, &home));
-    assert_eq!(f.tail, [work.canonicalize().unwrap().display().to_string()]);
+    assert_eq!(f.tail, [work.display().to_string()]);
     let p = task(&t, "b.md", &body("gone"));
     let f = fail_of(precondition_check(&t, &p, 5, &home));
-    assert_eq!(f.tail, [home.canonicalize().unwrap().display().to_string()]);
+    assert_eq!(f.tail, [home.display().to_string()]);
 }
 
 #[derive(Default)]
@@ -215,4 +215,38 @@ fn filter_skips_tasks() {
     .unwrap();
     assert!(out.is_empty());
     assert!(!c.tree.precondition().join("blocked").exists());
+}
+
+#[test]
+fn symlinked_working_dir_shows_logical_path() {
+    let d = tempfile::tempdir().unwrap();
+    let t = Tree::new(d.path());
+    let real = d.path().join("real");
+    let link = d.path().join("link");
+    fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    fs::create_dir_all(t.projects()).unwrap();
+    fs::write(
+        t.projects().join("p.md"),
+        format!("## Working Directory\n{}\n", link.display()),
+    )
+    .unwrap();
+    let p = task(&t, "a.md", "## Project\np\n\n## Precondition\npwd; false\n");
+    let f = fail_of(precondition_check(&t, &p, 5, d.path()));
+    assert_eq!(f.tail, [link.display().to_string()]);
+}
+
+#[test]
+fn dangling_marker_does_not_abort_sweep() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    fs::create_dir_all(c.tree.precondition()).unwrap();
+    std::os::unix::fs::symlink(
+        d.path().join("nowhere"),
+        c.tree.precondition().join("dangling"),
+    )
+    .unwrap();
+    task(&c.tree, "t.md", "## Precondition\nfalse\n");
+    let out = run(&c, &Rec::default(), at(9, 0));
+    assert_eq!(out, "Waiting on precondition: t (1)\n");
 }

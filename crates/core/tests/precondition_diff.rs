@@ -23,7 +23,17 @@ fn check_matches_bash() {
         format!("## Working Directory\n{}\n", work.display()),
     )
     .unwrap();
+    std::os::unix::fs::symlink(&work, d.path().join("link")).unwrap();
+    fs::write(
+        tree.projects().join("linked.md"),
+        format!("## Working Directory\n{}/link\n", d.path().display()),
+    )
+    .unwrap();
     let cases = [
+        (
+            "symlink",
+            "## Project\nlinked\n\n## Precondition\npwd; false\n",
+        ),
         ("pass", "## Precondition\ntrue\n# c\n\ntest 1 = 1\n"),
         ("fail", "## Precondition\necho hi\nfalse\n"),
         ("multi", "## Precondition\necho a; echo b >&2; exit 7\n"),

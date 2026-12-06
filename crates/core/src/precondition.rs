@@ -95,6 +95,7 @@ fn run_line(line: &str, wd: &Path, timeout_sec: u64) -> io::Result<Ran> {
     cmd.arg("-c")
         .arg(line)
         .current_dir(wd)
+        .env("PWD", wd)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
@@ -228,7 +229,9 @@ pub fn refresh_preconditions(
     fs::create_dir_all(dir)?;
     for e in fs::read_dir(dir)?.filter_map(Result::ok) {
         let name = e.file_name();
-        if name.to_string_lossy().starts_with('.') || !fs::metadata(e.path())?.is_file() {
+        if name.to_string_lossy().starts_with('.')
+            || !fs::metadata(e.path()).is_ok_and(|m| m.is_file())
+        {
             continue;
         }
         let mut inbox_name = name.clone();
