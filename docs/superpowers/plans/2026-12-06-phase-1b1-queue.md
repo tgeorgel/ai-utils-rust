@@ -43,7 +43,7 @@ Not in this slice, by the spec's design (§5, §5.2): `crates/core` holds every 
 
 - Inbox file names with spaces, a leading dash, or non-ASCII characters (bash is whitespace-safe): picked in mtime order, moved intact, session name sanitised by `tr -c 'A-Za-z0-9_-' '-' | cut -c1-50` (bytes). Pinned in Task 6 (`odd_file_names`).
 - Two inbox files with the same mtime to the nanosecond (a `cp -p`, an unpacked archive): order is the path's bytes, as GNU `sort -n`'s last-resort comparison gives. Pinned in Task 2 (`equal_mtime_orders_by_path`).
-- A `## Precondition` command that leaves a background child holding its output open (`sleep 100 &`) or never exits: the check returns after `precondition_timeout_sec` with exit `124`, and the sweep goes on. Pinned in Task 4 (`background_child_does_not_hang`).
+- A `## Precondition` command that never exits returns exit `124` after `precondition_timeout_sec`; a command that exits while a background child holds its output open (`sleep 100 & echo started`) returns its own status at the deadline (bash's `$(...)` would hang until the child exits). Either way the sweep goes on. Pinned in Task 4 (`background_child_does_not_hang`).
 - An auth cooldown marker with a future mtime (clock skew, a copied tree): counts as active, like `find -mmin -N`. Pinned in Task 5 (`future_cooldown_marker_is_active`).
 - A task file removed or moved by a human between selection and the move: the claim reports the failed move (bash status 8 → exit 1), panics never, leaves the run state unwritten. Pinned in Task 6 (`task_vanishing_before_move`).
 
@@ -114,7 +114,7 @@ Not in this slice, by the spec's design (§5, §5.2): `crates/core` holds every 
   - `report_format`: failing `echo out; echo err >&2; exit 3` → `exit == 3`, tail holds both lines (stderr merged, as `2>&1`); `Display` == `"command: echo out; echo err >&2; exit 3\nexit: 3\nout\nerr"`.
   - `timeout_reports_124`: `sleep 5` with 1 s → `exit: 124 (timed out after 1s)`.
   - `quirk_exit_124_reads_as_timeout`: `exit 124` → same `timed out` wording (bash tests only the status).
-  - `background_child_does_not_hang`: `sleep 100 & echo started` and `sleep 100` with 1 s → each returns within 3 s.
+  - `background_child_does_not_hang`: with 1 s, `sleep 100 & echo started` → `Ok` and `sleep 100` → exit `124` (timed out), each within 3 s.
   - `runs_in_project_dir_else_home`: `pwd` failing with `false` after it shows the project's working directory; a project whose directory is missing → home.
   - `refresh_carries_since_and_notifies_once`: port of `test_failing_precondition_waits_without_touching_the_task` minus the claim: first refresh writes `since:`/`checked:`/report, prints `Waiting on precondition: first (1)`, notifies once; second refresh with a later `now` keeps `since`, does not notify; after the condition holds prints `Precondition met, task claimable again: first` and removes the file; a marker whose task left `inbox/` is removed; the task file's bytes never change.
 - [ ] **Step 2:** Run → FAIL.

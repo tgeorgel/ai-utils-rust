@@ -92,12 +92,20 @@ fn zero_timeout_is_not_unbounded() {
 fn background_child_does_not_hang() {
     let d = tempfile::tempdir().unwrap();
     let t = Tree::new(d.path());
-    for line in ["sleep 100 & echo started", "sleep 100"] {
-        let p = task(&t, "a.md", &format!("## Precondition\n{line}\n"));
-        let start = Instant::now();
-        let _ = precondition_check(&t, &p, 1, d.path());
-        assert!(start.elapsed() < Duration::from_secs(3), "{line}");
-    }
+    // Exits at once while a background child holds the output: its own
+    // status at the deadline (bash's `$(...)` would wait for the child).
+    let p = task(&t, "a.md", "## Precondition\nsleep 100 & echo started\n");
+    let start = Instant::now();
+    assert_eq!(precondition_check(&t, &p, 1, d.path()), Ok(()));
+    assert!(start.elapsed() < Duration::from_secs(3));
+
+    // Never exits: timed out.
+    let p = task(&t, "a.md", "## Precondition\nsleep 100\n");
+    let start = Instant::now();
+    let f = fail_of(precondition_check(&t, &p, 1, d.path()));
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(f.exit, 124);
+    assert_eq!(f.timed_out_after, Some(1));
 }
 
 #[test]
