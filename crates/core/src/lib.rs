@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod job;
+pub mod locks;
 pub mod project;
 pub mod taskfile;
 pub mod tree;
