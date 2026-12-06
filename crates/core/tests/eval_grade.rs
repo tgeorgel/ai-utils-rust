@@ -55,6 +55,7 @@ fn pass_verdict_is_0() {
     assert_eq!(o.stderr, "");
     let call = one_call(&o);
     assert_eq!(call.args, ["", "", TIMEOUT]);
+    assert_eq!(call.runner, "stub");
     assert!(call.prompt.starts_with("You are a skeptical evaluator"));
     assert!(
         call.prompt
@@ -461,4 +462,54 @@ fn tests_pass_then_grader_called() {
     });
     assert_eq!(o.code, 1);
     assert!(o.calls.is_empty());
+}
+
+/// Rust only: with no `providers_dir`, the grader finds its provider under
+/// `Ctx::home`, as the executor does, whatever the process `HOME` is. The
+/// fixture root is a fresh temp dir, never the real `HOME`, and the runner
+/// name cannot exist under a real providers directory.
+#[test]
+fn grader_provider_resolves_under_ctx_home() {
+    use ai_core::ctx::Ctx;
+    use ai_core::eval::{EvalArgs, evaluate};
+    let runner = "aiu-home-probe-grader";
+    let fx = Fixture::new();
+    assert_ne!(
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+        Some(fx.root().to_path_buf())
+    );
+    let cfg = fx.config(&format!("default_runner={runner}\n"));
+    let dir = fx.root().join(".config/ai-utils/providers");
+    std::fs::create_dir_all(&dir).unwrap();
+    fx.script_provider(runner);
+    std::fs::rename(
+        fx.root().join(format!("app/providers/{runner}.sh")),
+        dir.join(format!("{runner}.sh")),
+    )
+    .unwrap();
+    fx.respond(1, 0, None, "VERDICT: PASS\n");
+    let task = fx.task("t", TASK, 1_000);
+    let result = fx.root().join("result.md");
+    std::fs::write(&result, "## Summary\ndone\n").unwrap();
+    let home = fx.root().to_path_buf();
+    let ctx = Ctx {
+        tree: ai_core::tree::Tree::new(fx.tasks()),
+        cfg: ai_core::config::Config::parse(&cfg, &home),
+        providers_dir: None,
+        home,
+    };
+    let args = EvalArgs {
+        task_file: &task,
+        result_file: &result,
+        runner_flag: None,
+        ai_runner: None,
+        model_flag: None,
+        worktree: None,
+    };
+    let mut err = Vec::new();
+    let ev = evaluate(&ctx, &args, &mut err);
+    assert_eq!(ev.code.code(), 0, "{}", String::from_utf8_lossy(&err));
+    let calls = fx.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].runner, runner);
 }

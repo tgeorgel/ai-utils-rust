@@ -193,7 +193,8 @@ fn grade(ctx: &Ctx, args: &EvalArgs, task: &[u8], err: &mut dyn Write) -> Evalua
         return Evaluation::silent(EvalCode::Inconclusive);
     };
     // A runner that cannot be loaded is a configuration fault: 3, never 1.
-    let provider = match load_provider(&runner, ctx.providers_dir.as_deref(), cfg) {
+    // The executor's providers directory (`$HOME` is `Ctx::home`).
+    let provider = match load_provider(&runner, Some(&crate::picker::providers_dir(ctx)), cfg) {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "{e}");
