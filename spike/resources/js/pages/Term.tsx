@@ -15,8 +15,21 @@ export default function Term({ wsUrl }: { wsUrl: string }) {
         const ws = new WebSocket(wsUrl);
         ws.binaryType = 'arraybuffer';
         const sendSize = () => ws.readyState === 1 && ws.send(`\u0001resize:${term.cols},${term.rows}`);
-        ws.onopen = sendSize;
-        ws.onmessage = (e) => term.write(new Uint8Array(e.data as ArrayBuffer));
+        ws.onopen = () => {
+            sendSize();
+            setTimeout(() => ws.send('echo BEACON-$((6*7))\r'), 800);
+        };
+        let seen = '';
+        let reported = false;
+        ws.onmessage = (e) => {
+            const bytes = new Uint8Array(e.data as ArrayBuffer);
+            term.write(bytes);
+            seen += new TextDecoder().decode(bytes);
+            if (!reported && seen.includes('BEACON-42')) {
+                reported = true;
+                void fetch(`/beacon?page=term&shell_output=BEACON-42&cols=${term.cols}&rows=${term.rows}`);
+            }
+        };
         const input = term.onData((d) => ws.send(d));
         const onResize = () => {
             fit.fit();

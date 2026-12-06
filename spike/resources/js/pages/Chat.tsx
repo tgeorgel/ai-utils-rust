@@ -1,7 +1,7 @@
 import { Conversation, ConversationContent } from '@/components/ai-elements/conversation';
 import { Message, MessageContent, MessageResponse } from '@/components/ai-elements/message';
 import { useConnectionStatus, useEchoPublic } from '@laravel/echo-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 type ChatMessage = { id: string; role: 'user' | 'assistant'; text: string };
 
@@ -9,6 +9,10 @@ export default function Chat({ messages: initial }: { messages: ChatMessage[] })
     const [messages, setMessages] = useState(initial);
     const status = useConnectionStatus();
     const [run, setRun] = useState<string>();
+
+    useEffect(() => {
+        void fetch(`/beacon?page=chat&echo=${status}&messages=${messages.length}&ua=${encodeURIComponent(navigator.userAgent.slice(0, 60))}`);
+    }, [status, messages.length]);
 
     useEchoPublic<ChatMessage>('run.spike', '.message', (m) => setMessages((all) => [...all, m]));
 
@@ -23,6 +27,9 @@ export default function Chat({ messages: initial }: { messages: ChatMessage[] })
             >
                 Launch run
             </button>
+            <a className="text-sm underline" href="/term">
+                Terminal
+            </a>
             <Conversation className="flex-1">
                 <ConversationContent>
                     {messages.map((m) => (
