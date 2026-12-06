@@ -100,3 +100,26 @@ xterm.js + fit addon.
 Adjust for the spec: the server gets a second listener (or the PTY bridge
 lives in the Reverb-side process); one origin for the page and two ports for
 websockets (Reverb, PTY). Lock both to loopback and check the `Origin`.
+
+## Tauri shell with the server as sidecar (Task 5)
+
+`spike/desktop` (create-tauri-app, vanilla-ts, Tauri 2). The shell picks a
+free port, starts the bundled `spike` (`bundle.externalBin`) with
+`APP_BASE_PATH=<resources>/app`, `SERVER_PORT`, `APP_URL`, waits for the port,
+then opens a window on `http://127.0.0.1:<port>/chat`. `RunEvent::Exit` kills
+the sidecar. `/launch` (spike-only GET) starts a detached Task-4 run.
+Notification via `tauri-plugin-notification`.
+
+| Question | macOS | Linux | Answer |
+|---|---|---|---|
+| Bundles build | observed: `.app` 55 MB | observed: `.deb` 21 MB, `.AppImage` 102 MB (Docker, arm64) | yes |
+| Sidecar starts, window loads `/chat` | observed: server log shows the webview's `GET /chat` 200 and, later, two `GET /launch` that only the page's button sends — the page rendered and its JS ran | observed under `xvfb-run`: the webview requested `/chat` (500 — fresh DB not migrated, see Console). Pixels **not verified** | yes |
+| `.env` in `bundle.resources` | **dropped** from the `.app` (`Resources/app/` has `public/`, `resources/` only) | present in the `.deb` (`/usr/lib/ai-utils-spike/app/.env`) | adjust: don't ship `.env`; the shell passes every setting as environment variables (it already passes port/URL), or writes one into the app-data dir and chdirs there |
+| Without `.env` | observed: pages still 200 (no `SESSION_DRIVER` → `cookie` driver, no DB) | — | the cookie driver avoids the first-run migrate problem for the UI |
+| Run launched from the app survives quitting it | observed: AppleScript `quit` → shell gone, sidecar killed, run events 33 → 39 afterwards | not verified (no GUI quit in the container) | yes on macOS |
+| Sidecar on SIGTERM to the shell | — | observed: **sidecar orphaned** (`RunEvent::Exit` does not fire on a signal) | adjust: the server must also die with its parent (Linux `PR_SET_PDEATHSIG`; macOS: watch the parent pid / stdin EOF) |
+| Same run id launched twice | observed: two `spike:exec tauri-run` processes, the second replaced the socket | — | adjust: run ids must be unique and `launch` must refuse a live id |
+| Native notification | `show()` returned `Ok(())`; whether it appeared on screen **not verified by me** | `Ok(())` under xvfb, **not verified** | needs a human look |
+
+The webview's asset requests were logged as `499` (client closed) on the
+first load on macOS, yet the page ran; not investigated.
