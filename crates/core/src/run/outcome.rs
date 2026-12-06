@@ -5,6 +5,7 @@ use super::{Deferral, Review, Run, RunOutcome, Step, abort, abort_io, io_text, t
 use crate::eval::{EvalArgs, EvalCode, evaluate};
 use crate::prompt::strategy_prompt;
 use crate::providers::RunRequest;
+use crate::suggest::generate;
 use crate::taskedit::set_awaiting_eval;
 use crate::taskfile::{retries_text_from_task, set_retries};
 use std::io::Write;
@@ -12,14 +13,17 @@ use std::path::Path;
 use std::time::Duration;
 
 impl Run<'_> {
-    /// Grades the report and files the task. `model` is the executor's (the
-    /// strategy pass runs there); `agent_status` is the work call's exit
-    /// status, 0 on a grade-only resume.
+    /// Grades the report and files the task. `project` is the task's raw
+    /// `## Project`; `model` is the executor's (the strategy pass and the
+    /// suggester run there); `agent_status` is the work call's exit status,
+    /// 0 on a grade-only resume. The suggester prints to `out`.
     pub(super) fn grade(
         &self,
+        project: &str,
         model: &str,
         agent_status: i32,
         grade_only: bool,
+        out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> Step<RunOutcome> {
         // `${eval_runner:-$RUNNER}`: the grader, which the executor is
@@ -64,7 +68,7 @@ impl Run<'_> {
             EvalCode::Unsatisfiable => self.unsatisfiable(&g, err),
             EvalCode::Fail => self.failed(&g, model, err),
             EvalCode::NothingToGrade | EvalCode::Pass => {
-                self.passed(&g, agent_status, grade_only, err)
+                self.passed(&g, project, model, agent_status, grade_only, out, err)
             }
         }
     }
@@ -251,13 +255,17 @@ impl Run<'_> {
         Ok(self.provider.json_text(json.path()))
     }
 
-    /// PASS (and nothing to grade): logged, then archived next to its
-    /// report under the report's timestamp.
+    /// PASS (and nothing to grade): logged, follow-ups suggested, then
+    /// archived next to its report under the report's timestamp.
+    #[allow(clippy::too_many_arguments)]
     fn passed(
         &self,
         g: &Graded,
+        project: &str,
+        model: &str,
         agent_status: i32,
         grade_only: bool,
+        out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> Step<RunOutcome> {
         let status = if grade_only {
@@ -270,7 +278,17 @@ impl Run<'_> {
         self.log_graded(&status, g.graded_by, Some(&self.result_file), err)?;
 
         // Before the archive: the suggester reads the task where it is.
-        let suggestions = self.suggest();
+        // `generate_suggestions || true`: it cannot change the outcome.
+        let suggestions = generate(
+            self.ctx,
+            self.provider.as_ref(),
+            self.task_file,
+            &self.result_file,
+            project,
+            &self.task_name,
+            model,
+            out,
+        );
 
         let dest = self
             .ctx
@@ -291,12 +309,6 @@ impl Run<'_> {
             grade_only,
             agent_status,
         })
-    }
-
-    /// `generate_suggestions || true`: the number of stubs written. The
-    /// follow-up suggester arrives in Task 7; until then it writes none.
-    fn suggest(&self) -> u32 {
-        0
     }
 
     /// `{ printf "\n---\n\n<heading>\n\n"; cat "$EVAL_OUTPUT"; } >> "$RESULT_FILE"`.

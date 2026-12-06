@@ -418,12 +418,12 @@ impl Run<'_> {
                 .map_err(|e| abort_io(err, self.task_file, &e))?;
             if grade_only {
                 // `STATUS=0`: set before the skipped work phase.
-                return self.grade(&model, 0, true, err);
+                return self.grade(&project, &model, 0, true, out, err);
             }
         }
 
         let agent_status = self.work(&project, &model, err)?;
-        self.grade(&model, agent_status, false, err)
+        self.grade(&project, &model, agent_status, false, out, err)
     }
 
     /// `isolation_refuse`: logged, moved to `review/`, no retry burned.

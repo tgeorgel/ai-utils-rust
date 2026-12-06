@@ -366,3 +366,64 @@ fn body_warning_block() {
 fn body_empty_text_and_captures_is_a_blank_line() {
     assert_eq!(body(&Usage("U\n"), b"", b""), "\n\nU\n");
 }
+
+/// The suggester prompt (`ai-task` l.317–363), its expansions substituted.
+/// Raw source text otherwise: once they are replaced nothing bash would
+/// expand or unescape is left.
+fn ref_suggester(
+    project: &str,
+    task_name: &str,
+    max: &str,
+    targets: &str,
+    task_text: &str,
+    result_text: &str,
+) -> String {
+    let script = reference();
+    let raw = between(&script, "ai_run \"SUGGESTER", "$(cat \"$RESULT_FILE\")\"");
+    let raw = format!("SUGGESTER{raw}");
+    let tokens = [
+        ("$(cat \"$TASK_FILE\")", "\u{1}T"),
+        ("$PROJECT", "\u{1}P"),
+        ("$SUGGEST_MAX", "\u{1}M"),
+        ("$TASK_NAME", "\u{1}N"),
+        ("$targets", "\u{1}G"),
+    ];
+    let mut s = raw;
+    for (from, to) in tokens {
+        s = s.replace(from, to);
+    }
+    assert!(!s.contains(['$', '`', '\\', '"']), "{s}");
+    assert!(
+        s.ends_with("--- RESULT REPORT (what was done) ---\n"),
+        "{s}"
+    );
+    format!(
+        "{}{result_text}",
+        s.replace("\u{1}T", task_text)
+            .replace("\u{1}P", project)
+            .replace("\u{1}M", max)
+            .replace("\u{1}N", task_name)
+            .replace("\u{1}G", targets)
+    )
+}
+
+#[test]
+fn suggester_prompt_matches_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let task = dir.path().join("t.md");
+    let result = dir.path().join("r.md");
+    std::fs::write(&task, "# t\n\n## Project\np\n\nDo it.\n\n\n").unwrap();
+    std::fs::write(&result, "# t\n\n---\n\n**Finished:** now\n\n").unwrap();
+    let targets = "- p (kind: same-project)\n- q (kind: mirror)";
+    assert_eq!(
+        ai_core::suggest::prompt("p", "t", "2", targets, &task, &result),
+        ref_suggester(
+            "p",
+            "t",
+            "2",
+            targets,
+            "# t\n\n## Project\np\n\nDo it.",
+            "# t\n\n---\n\n**Finished:** now"
+        )
+    );
+}

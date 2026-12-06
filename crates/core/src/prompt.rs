@@ -59,7 +59,7 @@ fn cat_checked(file: &Path) -> std::io::Result<String> {
 }
 
 /// [`cat_checked`], a file that cannot be read reading as empty.
-fn cat(file: &Path) -> String {
+pub(crate) fn cat(file: &Path) -> String {
     cat_checked(file).unwrap_or_default()
 }
 
