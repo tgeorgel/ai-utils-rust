@@ -353,6 +353,10 @@ pub fn sweep(
         }
     };
 
+    // Preconditions can take seconds: read the clock again for the pick,
+    // the claim and `started=`, as bash's later `date` and `find -mmin` do.
+    let now = (deps.now)();
+
     if args.dry_run {
         if args.task.is_some() {
             let _ = writeln!(err, "--dry-run does not take a task file argument");
