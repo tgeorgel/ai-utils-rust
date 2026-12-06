@@ -145,6 +145,13 @@ pub fn select_candidate(
     err: &mut dyn Write,
 ) -> Option<PathBuf> {
     let default = ctx.cfg.default_runner();
+    // Same resolution as load_provider, but `$HOME` comes from `Ctx::home`.
+    let providers_dir = ctx.providers_dir.clone().unwrap_or_else(|| {
+        match ctx.cfg.get("providers_dir").filter(|v| !v.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => ctx.home.join(".config/ai-utils/providers"),
+        }
+    });
     for f in inbox_by_age(&ctx.tree) {
         if !f.is_file() {
             continue;
@@ -170,7 +177,7 @@ pub fn select_candidate(
             );
             continue;
         };
-        if let Err(e) = load_provider(&r, ctx.providers_dir.as_deref(), &ctx.cfg) {
+        if let Err(e) = load_provider(&r, Some(&providers_dir), &ctx.cfg) {
             let _ = writeln!(err, "{e}");
             continue;
         }

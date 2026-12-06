@@ -44,7 +44,10 @@ impl ShellProvider {
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output()
-            .map_err(|_| LoadError::SourceFailed(p.name.clone()))?;
+            .map_err(|_| LoadError::SourceFailed {
+                runner: p.name.clone(),
+                file: p.file.clone(),
+            })?;
         match out.status.code() {
             Some(0) => Ok(p),
             Some(4) => {
@@ -58,7 +61,10 @@ impl ShellProvider {
                     function,
                 })
             }
-            _ => Err(LoadError::SourceFailed(p.name)),
+            _ => Err(LoadError::SourceFailed {
+                runner: p.name,
+                file: p.file,
+            }),
         }
     }
 

@@ -151,7 +151,14 @@ fn unknown_provider_does_not_block_others() {
     let second = e.task("second", Some("beta"), "");
     let (r, err) = e.pick(None, &live(&[]));
     assert_eq!(r, Some(second));
-    assert!(err.contains("unknown runner 'missing'"), "{err}");
+    let base = e.ctx.providers_dir.as_ref().unwrap().parent().unwrap();
+    assert_eq!(
+        err,
+        format!(
+            "load_provider: unknown runner 'missing' (no providers/missing.sh under {})\n",
+            base.display()
+        )
+    );
     assert!(invalid.exists());
 }
 
@@ -287,6 +294,32 @@ fn resolve_runner_rules() {
     let e2 = env_with("");
     assert_eq!(resolve_runner(&e2.ctx, None, None), None);
     assert_eq!(resolve_runner(&e2.ctx, Some(""), None), None);
+}
+
+#[test]
+fn providers_dir_defaults_under_ctx_home() {
+    let mut e = env();
+    let dir = e.ctx.home.join(".config/ai-utils/providers");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("gamma.sh"), NOOPS).unwrap();
+    e.ctx.providers_dir = None;
+    let t = e.task("first", Some("gamma"), "");
+    assert_eq!(e.pick(None, &live(&[])).0, Some(t));
+}
+
+#[test]
+fn providers_dir_from_config_when_unset() {
+    let mut e = env();
+    let dir = e.ctx.home.join("cfgprov");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("gamma.sh"), NOOPS).unwrap();
+    e.ctx.cfg = Config::parse(
+        &format!("default_runner=alpha\nproviders_dir={}\n", dir.display()),
+        &e.ctx.home,
+    );
+    e.ctx.providers_dir = None;
+    let t = e.task("first", Some("gamma"), "");
+    assert_eq!(e.pick(None, &live(&[])).0, Some(t));
 }
 
 #[test]

@@ -73,8 +73,8 @@ pub enum LoadError {
         runner: String,
         function: &'static str,
     },
-    #[error("load_provider: failed to source provider for runner '{0}'")]
-    SourceFailed(String),
+    #[error("load_provider: failed to source provider for runner '{runner}' ({})", file.display())]
+    SourceFailed { runner: String, file: PathBuf },
 }
 
 /// The six functions a shell provider must define, in bash's check order.

@@ -46,7 +46,18 @@ fn shell_provider_missing_function_refused() {
 
 #[test]
 fn shell_provider_source_failure_refused() {
-    assert!(matches!(load("broken"), Err(LoadError::SourceFailed(n)) if n == "broken"));
+    let err = load("broken").err().unwrap();
+    assert!(
+        matches!(&err, LoadError::SourceFailed { runner, .. } if runner == "broken"),
+        "{err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "load_provider: failed to source provider for runner 'broken' ({})",
+            dir().join("broken.sh").display()
+        )
+    );
 }
 
 fn request(tmp: &Path) -> RunRequest {
