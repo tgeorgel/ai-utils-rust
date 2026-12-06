@@ -23,6 +23,15 @@
 - No vendor name outside `crates/core/src/providers/` (CI grep from 1a). Repository is public: synthetic fixtures only.
 - All unit tests run on macOS and Linux; differential tests need GNU `find`/`awk`/`timeout` and run under `AIU_BASHREF=1` (Linux CI and `scripts/test-linux`).
 
+## Where Laravel Rust comes in
+
+Not in this slice, by the spec's design (§5, §5.2): `crates/core` holds every rule and has no Laravel types, and the Laravel Rust app in `app/` wraps it.
+- The "queue" here is the bash tool's file inbox (`inbox/*.md` under `inbox.lock`), which the bash `ai-task` keeps claiming from during the migration, so it cannot be a Laravel queue.
+- A claimed run is a detached process that must outlive the app (§5.2), so it is not a Laravel job either.
+- 1c wraps `sweep` and `unblock` as `#[command("task:sweep")]` and `#[command("task:unblock")]`, maps their outcomes to `u8` with `exit_code`, and supplies the real `Spawner`.
+- Phase 2 calls `sweep` from the Laravel scheduler every `sweep_interval_min`, and from the UI's Sweep and Unblock buttons.
+- Laravel queues (SQLite `database` driver) carry only the short UI jobs (decompose, propose, history, ask).
+
 ## Decisions this plan makes
 
 - **Liveness of a previous attempt** is asked of a `Sessions` trait. `TmuxSessions` runs `tmux has-session -t <name>` with the **bare** name, reproducing bash's prefix match (CLAUDE.md lists it as a known defect): the bash black-box test `test_session_check_uses_task_runner` stubs tmux and compares the argument exactly, and it must pass against the 1c shims. Recognising runs started by the new binary (pid in the state file) is slice 2's, behind the same trait.
