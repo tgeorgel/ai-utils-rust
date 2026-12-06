@@ -57,6 +57,16 @@ fn agent_memory_path_normalises() {
         t.agent_memory_path("My-Routine"),
         Some(PathBuf::from("/t/scheduled/.state/my-routine.memory.md"))
     );
+    // bash concatenates strings: a leading "/" does not replace the base.
+    assert_eq!(
+        t.agent_memory_path("/x"),
+        Some(PathBuf::from("/t/scheduled/.state//x.memory.md"))
+    );
+    assert!(
+        t.agent_memory_path("/x")
+            .unwrap()
+            .starts_with("/t/scheduled/.state")
+    );
     assert_eq!(t.agent_memory_path(""), None);
     assert_eq!(t.agent_memory_path(" \t"), None);
 }
@@ -106,6 +116,7 @@ fn bashref_cooldown_path() {
         "",
         "  ",
         "a\r\x0b\x0cb",
+        "/x",
     ] {
         assert_eq!(
             t.cooldown_path(input),
@@ -119,7 +130,7 @@ fn bashref_cooldown_path() {
 fn bashref_agent_memory_path() {
     bashref_test!();
     let t = t();
-    for input in ["My-Routine", " daily ", "", "a b"] {
+    for input in ["My-Routine", " daily ", "", "a b", "/x"] {
         assert_eq!(
             t.agent_memory_path(input),
             bash_path("agent_memory_path", input),

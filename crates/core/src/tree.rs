@@ -80,7 +80,11 @@ impl Tree {
     /// `None` when the normalised slug is empty (bash returns 1).
     pub fn agent_memory_path(&self, slug: &str) -> Option<PathBuf> {
         let slug = normalise_name(slug)?;
-        Some(self.sched_state().join(format!("{slug}.memory.md")))
+        // String concatenation like bash: `Path::join` would let a slug that
+        // starts with `/` replace the base directory.
+        let mut p = self.sched_state().into_os_string();
+        p.push(format!("/{slug}.memory.md"));
+        Some(PathBuf::from(p))
     }
 }
 
