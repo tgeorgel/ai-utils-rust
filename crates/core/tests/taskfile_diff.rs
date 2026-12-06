@@ -7,7 +7,8 @@ use pretty_assertions::assert_eq;
 use std::path::{Path, PathBuf};
 use support::bashref::call;
 
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 10] = [
+    "Base Branch",
     "Runner",
     "Model",
     "Project",

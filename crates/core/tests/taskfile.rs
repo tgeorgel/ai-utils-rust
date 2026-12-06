@@ -189,3 +189,18 @@ fn set_retries_heading_at_eof_and_bytes_kept() {
     set_retries(&p, 5).unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"\xff\n## Retries\n5\n");
 }
+
+/// Quirk: `field Base` on `## Base Branch x` matches the inline form and
+/// returns the rest of the line.
+#[test]
+fn field_name_with_space_and_prefix_quirk() {
+    assert_eq!(
+        field("## Base Branch: release/2.x\n", "Base Branch"),
+        "release/2.x"
+    );
+    assert_eq!(
+        field("## Base Branch\nrelease/3.x\n", "Base Branch"),
+        "release/3.x"
+    );
+    assert_eq!(field("## Base Branch\nrelease/3.x\n", "Base"), "Branch");
+}
