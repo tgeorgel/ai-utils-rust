@@ -32,6 +32,18 @@ impl Paths {
         let repo = fx.git_repo("Projects/demo");
         let link = home.join("link");
         symlink(repo.parent().unwrap(), &link).unwrap();
+        // Symlink loops: two links, a self-loop, three and seven links.
+        let loops = home.join("loops");
+        fs::create_dir(&loops).unwrap();
+        symlink(loops.join("l2"), loops.join("l1")).unwrap();
+        symlink(loops.join("l1"), loops.join("l2")).unwrap();
+        symlink("self", loops.join("self")).unwrap();
+        for i in 1..=7 {
+            symlink(format!("c{}", i % 7 + 1), loops.join(format!("c{i}"))).unwrap();
+        }
+        for (a, b) in [("a1", "a3"), ("a2", "a1"), ("a3", "a2")] {
+            symlink(b, loops.join(a)).unwrap();
+        }
         Paths {
             wt: repo.join(".ai-worktrees/alpha"),
             link: link.join("demo"),
@@ -227,6 +239,41 @@ const CASES: &[(&str, &[u8], &str, &str, &str)] = &[
     ),
     ("container root", b"cd /\n", "{R}", "{W}", "/"),
     ("unrelated", b"nothing to see\n", "{R}", "{W}", ""),
+    (
+        "loop two links",
+        b"cd {H}/loops/l1/x ~/loops/l1/x {H}/loops/l2/x\n",
+        "{H}/loops/l1/x",
+        "{H}/loops/l1/x/.ai-worktrees/k",
+        "/srv/app",
+    ),
+    (
+        "loop self",
+        b"cd {H}/loops/self/y ~/loops/self/y\n",
+        "{H}/loops/self/y",
+        "{W}",
+        "/srv/app",
+    ),
+    (
+        "loop self as top",
+        b"cd /srv/app ~/loops/self\n",
+        "{H}/loops/self",
+        "{H}/loops/self/.ai-worktrees/k",
+        "/srv/app",
+    ),
+    (
+        "loop three links",
+        b"cd {H}/loops/a1/z {H}/loops/a2/z\n",
+        "{H}/loops/a1/z",
+        "{W}",
+        "/srv/app",
+    ),
+    (
+        "loop seven links",
+        b"cd {H}/loops/c1/z {H}/loops/c7/z /srv/app\n",
+        "{H}/loops/c1/z",
+        "{H}/loops/c7/z/.ai-worktrees/k",
+        "/srv/app",
+    ),
 ];
 
 #[test]

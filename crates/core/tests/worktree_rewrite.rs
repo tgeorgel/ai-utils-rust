@@ -118,10 +118,25 @@ fn realpath_m_cases() {
     assert_eq!(realpath_m(Path::new("//a//b/")), PathBuf::from("/a/b"));
     assert_eq!(realpath_m(Path::new("/a/../../b")), PathBuf::from("/b"));
     assert_eq!(realpath_m(Path::new("")), PathBuf::new());
-    // A loop is an error: empty, as `$(realpath -m ...)` is.
+    // A loop is not an error (gnulib CAN_MISSING): from the 21st symlink
+    // on, a (symlink, rest) pair met again is kept as written. Expected
+    // values are GNU coreutils 9.7's.
     symlink(root.join("l2"), root.join("l1")).unwrap();
     symlink(root.join("l1"), root.join("l2")).unwrap();
-    assert_eq!(realpath_m(&root.join("l1/x")), PathBuf::new());
+    assert_eq!(realpath_m(&root.join("l1/x")), root.join("l1/x"));
+    assert_eq!(realpath_m(&root.join("l2/x")), root.join("l2/x"));
+    symlink("self", root.join("self")).unwrap();
+    assert_eq!(realpath_m(&root.join("self/y")), root.join("self/y"));
+    assert_eq!(realpath_m(&root.join("self/../m")), root.join("m"));
+    for (a, b) in [("a1", "a3"), ("a2", "a1"), ("a3", "a2")] {
+        symlink(b, root.join(a)).unwrap();
+    }
+    assert_eq!(realpath_m(&root.join("a1/z")), root.join("a2/z"));
+    assert_eq!(realpath_m(&root.join("a3")), root.join("a1"));
+    for i in 1..=7 {
+        symlink(format!("c{}", i % 7 + 1), root.join(format!("c{i}"))).unwrap();
+    }
+    assert_eq!(realpath_m(&root.join("c1/z")), root.join("c7/z"));
     // A dangling symlink is followed; `..` applies to the resolved path.
     symlink("gone/deeper", root.join("dangling")).unwrap();
     assert_eq!(realpath_m(&root.join("dangling/../z")), root.join("gone/z"));

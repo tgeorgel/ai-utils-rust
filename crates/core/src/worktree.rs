@@ -380,10 +380,13 @@ fn awk_split(s: &[u8]) -> Vec<&[u8]> {
 /// `realpath -m` (GNU): `p` made canonical with every symlink of its
 /// existing prefix resolved, a missing or non-directory component kept as
 /// written, `.`, `..` (on the resolved path), `//` and a trailing `/`
-/// normalised. A symlink loop is an error, and an error is an empty path, as
-/// `$(realpath -m ...)` is; so is `""`. A relative `p` would be resolved
-/// against the process working directory, which `core` never reads: it is
-/// returned unchanged.
+/// normalised. A symlink loop is not an error: as gnulib's `canonicalize`
+/// in `CAN_MISSING` mode does, from the 21st symlink followed on, a symlink
+/// met again (same device and inode) with the same rest of the path is kept
+/// as written instead of followed. `""` gives an empty path, as
+/// `$(realpath -m "")` does. A relative `p` would be resolved against the
+/// process working directory, which `core` never reads: it is returned
+/// unchanged.
 pub fn realpath_m(p: &Path) -> PathBuf {
     let b = p.as_os_str().as_bytes();
     if b.is_empty() {
@@ -392,26 +395,35 @@ pub fn realpath_m(p: &Path) -> PathBuf {
     if b[0] != b'/' {
         return p.to_path_buf();
     }
-    let parts = |s: &[u8]| -> std::collections::VecDeque<Vec<u8>> {
-        s.split(|&c| c == b'/')
-            .filter(|c| !c.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
-    let mut rest = parts(b);
+    // `rest[pos..]` is what is left to resolve, as gnulib keeps it: a
+    // symlink's target followed by the unparsed tail, both as written.
+    let (mut rest, mut pos) = (b.to_vec(), 0);
     let mut out: Vec<u8> = b"/".to_vec();
-    // A resolution is deterministic in (symlink reached, components left):
-    // reaching the same pair twice is a loop.
-    let mut seen = std::collections::HashSet::new();
+    let (mut links, mut seen) = (0usize, std::collections::HashSet::new());
     let pop = |out: &mut Vec<u8>| {
         let i = out.iter().rposition(|&c| c == b'/').unwrap_or(0);
         out.truncate(i.max(1));
     };
-    while let Some(c) = rest.pop_front() {
-        match c.as_slice() {
-            b"." => continue,
+    loop {
+        while rest.get(pos) == Some(&b'/') {
+            pos += 1;
+        }
+        if pos == rest.len() {
+            break;
+        }
+        let end = rest[pos..]
+            .iter()
+            .position(|&c| c == b'/')
+            .map_or(rest.len(), |i| pos + i);
+        let c = &rest[pos..end];
+        match c {
+            b"." => {
+                pos = end;
+                continue;
+            }
             b".." => {
                 pop(&mut out);
+                pos = end;
                 continue;
             }
             _ => {}
@@ -419,17 +431,24 @@ pub fn realpath_m(p: &Path) -> PathBuf {
         if out.len() > 1 {
             out.push(b'/');
         }
-        out.extend_from_slice(&c);
-        let Ok(target) = std::fs::read_link(std::ffi::OsStr::from_bytes(&out)) else {
+        out.extend_from_slice(c);
+        pos = end;
+        let name = std::ffi::OsStr::from_bytes(&out);
+        let Ok(target) = std::fs::read_link(name) else {
             continue;
         };
-        if !seen.insert((out.clone(), rest.clone())) {
-            return PathBuf::new();
+        if links >= 20 {
+            let Ok(m) = std::fs::symlink_metadata(name) else {
+                continue;
+            };
+            if !seen.insert((m.dev(), m.ino(), rest[end..].to_vec())) {
+                continue;
+            }
         }
+        links += 1;
         let t = target.as_os_str().as_bytes();
-        let mut next = parts(t);
-        next.extend(rest);
-        rest = next;
+        rest = [t, &rest[end..]].concat();
+        pos = 0;
         if t.starts_with(b"/") {
             out = b"/".to_vec();
         } else {
