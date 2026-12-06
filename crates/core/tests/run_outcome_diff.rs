@@ -6,7 +6,7 @@
 //! that test compares, the proposal launches are compared: the Rust side
 //! records them with a fake launcher, the bash side runs a stub `ai-propose`
 //! (in the app dir, where bash's `launch_proposal` looks) that appends its
-//! argument to a file. bash starts it detached, so the test waits for it.
+//! argument to a file. bash starts it detached; `bash_side` waits for it.
 #[macro_use]
 mod support;
 
@@ -14,7 +14,6 @@ use ai_core::run::{Deferral, Review, RunOutcome};
 use ai_core::taskfile::retries_from_task;
 use pretty_assertions::assert_eq;
 use std::path::Path;
-use std::time::{Duration, Instant};
 use support::launcher::Fixture;
 use support::run::{Case, Side, assert_retries_unchanged, bash_side, case, rust_side, setup};
 
@@ -52,21 +51,12 @@ fn with_propose_stub(fx: &Fixture) {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The bash side's launches: waits until `expected` lines arrived (the stub
-/// is detached), then a little longer for any unexpected one.
-fn bash_proposals(fx: &Fixture, expected: usize) -> Vec<String> {
-    let file = fx.root().join("proposals");
-    let read = || {
-        std::fs::read_to_string(&file)
-            .map(|s| s.lines().map(str::to_owned).collect::<Vec<_>>())
-            .unwrap_or_default()
-    };
-    let t0 = Instant::now();
-    while read().len() < expected && t0.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    read()
+/// The bash side's launches. `bash_side` returns once every process bash
+/// started has exited, the detached stub included, so the file is final.
+fn bash_proposals(fx: &Fixture) -> Vec<String> {
+    std::fs::read_to_string(fx.root().join("proposals"))
+        .map(|s| s.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 struct Both {
@@ -90,7 +80,7 @@ fn sides(c: &Case) -> Both {
     let bash = bash_side(&bx, &btask, None);
     let (rx, cfg, rtask) = prepared(c);
     let (rust, outcome, rust_proposals) = rust_side(&rx, &cfg, &rtask, None, None);
-    let bash_proposals = bash_proposals(&bx, rust_proposals.len());
+    let bash_proposals = bash_proposals(&bx);
     if matches!(
         outcome,
         RunOutcome::Deferred(_) | RunOutcome::NeedsReview(_)
@@ -156,6 +146,11 @@ fn last_status(side: &Side) -> &str {
         .rev()
         .find_map(|l| l.strip_prefix("**Status:** "))
         .expect("a status line")
+}
+
+/// The provider of each recorded call, in order.
+fn runners(side: &Side) -> Vec<&str> {
+    side.calls.iter().map(|c| c.runner.as_str()).collect()
 }
 
 fn install_beta(fx: &Fixture) {
@@ -355,6 +350,23 @@ fn proposals_off_launches_nothing() {
     }
 }
 
+/// The bash side waits for the detached launch however late it writes:
+/// a slow `ai-propose` is still seen, so an empty list means none ran.
+#[test]
+fn slow_detached_proposal_is_waited_for() {
+    bashref_test!();
+    let c = case(TASK_R3, vec![WORK, FAIL]);
+    let (bx, _, btask) = prepared(&c);
+    let slow = format!(
+        "#!/bin/bash\nsleep 1\n{}",
+        &PROPOSE_STUB["#!/bin/bash\n".len()..]
+    );
+    std::fs::write(bx.root().join("app/ai-propose"), slow).unwrap();
+    let bash = bash_side(&bx, &btask, None);
+    assert_eq!(bash.status, 1);
+    assert_eq!(bash_proposals(&bx), ["t"]);
+}
+
 #[test]
 fn test_timeout_defers_no_retry_normal_notify() {
     bashref_test!();
@@ -419,6 +431,7 @@ fn grader_auth_failure_then_grade_only_resume() {
     );
     assert!(r.tree.contains_key(".auth-cooldown-beta"));
     assert!(!r.tree.contains_key(".auth-cooldown-alpha"));
+    assert_eq!(runners(r), ["alpha", "beta"]);
     assert!(r.tree["DONE.md"].contains("**Runner:** alpha\n**Graded by:** beta\n"));
     assert_eq!(
         last_status(r),
@@ -449,6 +462,7 @@ fn grader_auth_failure_then_grade_only_resume() {
         }
     );
     assert_eq!(rust.calls.len(), 3, "one grading call, no work call");
+    assert_eq!(runners(&rust), ["alpha", "beta", "beta"]);
     assert!(rust.stdout.starts_with("Grade-only resume:"));
     assert!(
         rust.tree["done/<TS>_t.md"].contains("**Re-graded:** <TS> — execution was not repeated")
@@ -479,12 +493,14 @@ fn graded_by_line_only_when_runners_differ() {
         b.rust.tree["DONE.md"]
             .contains("**Runner:** alpha\n**Graded by:** beta\n**Status:** completed\n")
     );
+    assert_eq!(runners(&b.rust), ["alpha", "beta"]);
     let c = Case {
         config: "default_runner=alpha\nsuggest_enabled=0\neval_runner=alpha\n",
         ..case(TASK_R1, vec![WORK, PASS])
     };
     let b = compare("same", &c);
     assert!(!b.rust.tree["DONE.md"].contains("Graded by"));
+    assert_eq!(runners(&b.rust), ["alpha", "alpha"]);
 }
 
 /// The feedback section is the header, the report as `ai-eval` wrote it,
@@ -675,6 +691,83 @@ fn every_verdict_log_failure_aborts_like_bash() {
     }
 }
 
+/// A dangling symlink into a missing directory: `touch` cannot create it.
+fn dangling_marker(fx: &Fixture, runner: &str) {
+    std::os::unix::fs::symlink(
+        fx.root().join("missing/marker"),
+        fx.tasks().join(format!(".auth-cooldown-{runner}")),
+    )
+    .unwrap();
+}
+
+/// The grader's cooldown marker cannot be touched (a dangling symlink into
+/// a missing directory): bash stops after the log entry, before the
+/// `## Awaiting-Eval` stamp and the requeue.
+#[test]
+fn grader_cooldown_touch_failure_aborts_like_bash() {
+    bashref_test!();
+    let c = Case {
+        config: SPLIT,
+        prepare: |fx| {
+            install_beta(fx);
+            dangling_marker(fx, "beta");
+        },
+        ..case(TASK_R1, vec![WORK, GRADER_AUTH])
+    };
+    let b = compare_abort("grader_cooldown_touch", &c, ".auth-cooldown-beta");
+    let r = &b.rust;
+    assert_eq!(r.tree["run/t.md"], TASK_R1);
+    assert!(!r.tree.contains_key("inbox/t.md"));
+    assert!(!r.tree.contains_key("run/t.state"));
+    assert_eq!(
+        last_status(r),
+        "DEFERRED (evaluator auth failure on 'beta' — not counted as retry)"
+    );
+    assert!(!b.rx.root().join("missing").exists());
+}
+
+/// Rust only: `set_awaiting_eval` fails in the grader-auth branch
+/// (`run/t.md.tmp` is a directory, where the Rust rewrite stages the file).
+/// bash's `strip_awaiting_eval_section` stages in `$(mktemp)`, so the same
+/// tree does not make bash fail: with `AIU_BASHREF` set, the bash side is
+/// run too and shown to complete the deferral. The run aborts after the
+/// marker, before the requeue, and the task keeps no stale state.
+#[test]
+fn set_awaiting_eval_failure_aborts_before_the_requeue() {
+    let c = Case {
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join("run/t.md.tmp")).unwrap(),
+        ..case(TASK_R1, vec![WORK, GRADER_AUTH])
+    };
+    let (rx, cfg, rtask) = prepared(&c);
+    let (r, outcome, proposals) = rust_side(&rx, &cfg, &rtask, None, None);
+    assert!(matches!(outcome, RunOutcome::Aborted { .. }), "{outcome:?}");
+    assert_eq!(r.status, 1);
+    assert!(
+        r.stderr.starts_with("ai-task: <TREE>/tasks/run/t.md"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(r.tree["run/t.md"], TASK_R1, "no Awaiting-Eval stamp");
+    assert!(!r.tree.contains_key("inbox/t.md"), "not requeued");
+    assert!(!r.tree.contains_key("run/t.state"));
+    assert!(
+        r.tree.contains_key(".auth-cooldown-alpha"),
+        "marker touched first"
+    );
+    assert_eq!(
+        last_status(&r),
+        "DEFERRED (evaluator auth failure on 'alpha' — not counted as retry)"
+    );
+    assert!(r.notifications.is_empty());
+    assert!(proposals.is_empty());
+    if support::bashref::enabled() {
+        let (bx, _, btask) = prepared(&c);
+        let bash = bash_side(&bx, &btask, None);
+        assert_eq!(bash.status, 0, "{}", bash.stderr);
+        assert!(bash.tree["inbox/t.md"].contains("\n## Awaiting-Eval\n"));
+    }
+}
+
 /// `set_retries` cannot write `run/t.md.tmp` (a directory): bash stops
 /// after the feedback was appended, before the bump.
 #[test]
@@ -785,6 +878,7 @@ fn strategy_runs_on_the_executor_under_split_grading() {
     assert_eq!(calls[0].args[0], "stub-large");
     assert_eq!(calls[1].args[0], "small");
     assert_eq!(calls[2].args, ["stub-large", "", "2700"]);
+    assert_eq!(runners(&b.rust), ["alpha", "beta", "alpha"]);
     assert!(
         b.rust.tree["DONE.md"].contains("**Graded by:** beta\n**Status:** requeued (retry 2/3)\n")
     );

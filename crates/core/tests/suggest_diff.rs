@@ -551,6 +551,28 @@ fn grade_only_resume_runs_the_suggester() {
     assert!(b.rust.tree.contains_key("done/<TS>_t.task.md"));
 }
 
+/// Under split grading the suggester still runs on the executor: work and
+/// suggester calls are `alpha`'s, the grading call `beta`'s.
+#[test]
+fn suggester_runs_on_the_executor_under_split_grading() {
+    bashref_test!();
+    let c = Case {
+        config: "default_runner=alpha\nsuggest_enabled=1\neval_runner=beta\n",
+        projects: &[("p", P_PLAIN)],
+        prepare: |fx| fx.script_provider("beta"),
+        ..case(
+            TASK,
+            vec![WORK, PASS, (0, None, leak(stub("next", "p", "z")))],
+        )
+    };
+    let b = compare("split_suggester", &c);
+    assert!(matches!(b.outcome, RunOutcome::Completed { .. }));
+    assert!(b.rust.calls[2].prompt.starts_with("SUGGESTER MODE: "));
+    let runners: Vec<&str> = b.rust.calls.iter().map(|c| c.runner.as_str()).collect();
+    assert_eq!(runners, ["alpha", "beta", "alpha"]);
+    assert!(b.rust.tree.contains_key("suggestions/next.md"));
+}
+
 /// A tree with `projects/p.md` and `projects/q.md`, and the slug files
 /// `slug_exists` looks for.
 fn white_box_tree(root: &Path) {

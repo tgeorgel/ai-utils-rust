@@ -57,31 +57,35 @@ pub struct Side {
     pub notifications: Vec<String>,
 }
 
-fn tree(fx: &Fixture) -> BTreeMap<String, String> {
-    fx.snapshot()
-        .into_iter()
-        .map(|(k, v)| {
-            (
-                super::mask(&k, fx.root()),
-                String::from_utf8_lossy(&v).into_owned(),
-            )
-        })
-        .collect()
+/// The tree with masked keys. Two files whose paths mask to the same key
+/// (two timestamps in one name) would hide one of them: that panics.
+pub fn masked_tree(fx: &Fixture) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in fx.snapshot() {
+        let key = super::mask(&k, fx.root());
+        let value = String::from_utf8_lossy(&v).into_owned();
+        if out.insert(key.clone(), value).is_some() {
+            panic!("masked tree key collision: {key} (from {k})");
+        }
+    }
+    out
 }
 
-/// bash `ai-task --run <task> [--runner <flag>]`.
+/// bash `ai-task --run <task> [--runner <flag>]`, once every process it
+/// started has exited.
 pub fn bash_side(fx: &Fixture, task: &Path, runner_flag: Option<&str>) -> Side {
     let mut args = vec!["--run".to_owned(), task.to_string_lossy().into_owned()];
     if let Some(r) = runner_flag {
         args.push(format!("--runner={r}"));
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = fx.mask_run(&fx.bash(&args, &[]));
+    // Waits for detached children too (the `ai-propose` launch).
+    let out = fx.mask_run(&fx.bash_waiting(&args, &[]));
     Side {
         stdout: out.stdout,
         stderr: out.stderr,
         status: out.status,
-        tree: tree(fx),
+        tree: masked_tree(fx),
         calls: calls(fx),
         notifications: out.notifications,
     }
@@ -115,7 +119,7 @@ pub fn rust_side(
         stdout: m(&out),
         stderr: m(&err),
         status: i32::from(exit_code(&outcome)),
-        tree: tree(fx),
+        tree: masked_tree(fx),
         calls: calls(fx),
         notifications: notifier.0.take().iter().map(|n| m(n.as_bytes())).collect(),
     };

@@ -442,3 +442,16 @@ fn model_read_after_the_lock_wait() {
     // script.sh's alias table: `big` is `stub-large`.
     assert_eq!(calls[0].args[0], "stub-large");
 }
+
+/// Two report names that differ only by timestamp mask to one key: the
+/// masked tree refuses to drop one of them silently.
+#[test]
+#[should_panic(expected = "masked tree key collision: done/<TS>_t.md")]
+fn masked_tree_panics_on_key_collision() {
+    let fx = Fixture::new();
+    let done = fx.tasks().join("done");
+    std::fs::create_dir_all(&done).unwrap();
+    std::fs::write(done.join("2026-01-01_00-00_t.md"), "a").unwrap();
+    std::fs::write(done.join("2026-12-06_09-41_t.md"), "b").unwrap();
+    support::run::masked_tree(&fx);
+}

@@ -160,6 +160,7 @@ fn run(c: &Case) -> Sides {
             ),
             TIMEOUT.to_owned(),
         ],
+        runner: RUNNER.to_owned(),
     };
     // What the stub recorded is the prompt handed over, unchanged.
     assert_eq!(calls(&rx), std::slice::from_ref(&rust_call));
@@ -274,6 +275,7 @@ fn strategy_prompt_matches_bash() {
     let expected = Call {
         prompt: mask(&strategy_prompt(&task, 2), &fx),
         args: vec![String::new(), String::new(), TIMEOUT.to_owned()],
+        runner: RUNNER.to_owned(),
     };
     assert_eq!(recorded[2], expected);
     assert!(

@@ -6,6 +6,8 @@
 # already in calls/, so it survives one shell per call) records:
 #   calls/N.prompt  the prompt, raw
 #   calls/N.args    model, workdir and timeout, one per line
+#   calls/N.runner  this provider's file name without .sh: which runner made
+#                   the call when several are installed
 # and plays responses/N:
 #   rc=<n>
 #   stderr=<text>   (optional)
@@ -17,6 +19,8 @@ ai_run() {
     while [ -e "$dir/calls/$n.prompt" ]; do n=$((n + 1)); done
     printf '%s' "$1" > "$dir/calls/$n.prompt"
     printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "$dir/calls/$n.args"
+    local self="${BASH_SOURCE[0]##*/}"
+    printf '%s\n' "${self%.sh}" > "$dir/calls/$n.runner"
     resp="$dir/responses/$n"
     if [ ! -f "$resp" ]; then
         : > "$5"

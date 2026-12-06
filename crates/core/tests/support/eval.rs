@@ -20,6 +20,8 @@ pub struct Call {
     pub prompt: String,
     /// Model, workdir, timeout.
     pub args: Vec<String>,
+    /// The provider that made the call.
+    pub runner: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +106,7 @@ pub fn calls(fx: &Fixture) -> Vec<Call> {
         .map(|c| Call {
             prompt: super::mask(&String::from_utf8_lossy(&c.prompt), fx.root()),
             args: c.args.iter().map(|a| super::mask(a, fx.root())).collect(),
+            runner: c.runner,
         })
         .collect()
 }

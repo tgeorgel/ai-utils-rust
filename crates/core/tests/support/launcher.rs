@@ -58,6 +58,9 @@ pub struct StubCall {
     pub prompt: Vec<u8>,
     /// Model, workdir, timeout.
     pub args: Vec<String>,
+    /// The provider that made the call: its file name without `.sh`
+    /// (`calls/N.runner`), empty when not recorded.
+    pub runner: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,7 +173,14 @@ impl Fixture {
                     .lines()
                     .map(str::to_string)
                     .collect();
-                Some(StubCall { prompt, args })
+                let runner = fs::read_to_string(dir.join(format!("{n}.runner")))
+                    .map(|r| r.trim_end().to_owned())
+                    .unwrap_or_default();
+                Some(StubCall {
+                    prompt,
+                    args,
+                    runner,
+                })
             })
             .collect()
     }
@@ -198,6 +208,42 @@ impl Fixture {
         self.bash_from("ai-task", None, args, env)
     }
 
+    /// `bash`, then waits until every process it started has exited,
+    /// detached ones included (`setsid … &`): each inherits the write end of
+    /// a pipe the test reads to EOF. Panics after 30 s.
+    pub fn bash_waiting(&self, args: &[&str], env: &[(&str, &str)]) -> BashRun {
+        use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, BorrowedFd};
+        use std::os::unix::process::CommandExt;
+
+        let (mut reader, writer) = std::io::pipe().expect("pipe");
+        // Above 9: bash closes 7, 8 and 9 for the detached launch.
+        let writer = {
+            let low = writer;
+            fcntl_dupfd_cloexec(&low, 10).expect("dup pipe")
+        };
+        let raw = writer.as_raw_fd();
+        let mut cmd = self.command("ai-task", args, env);
+        // SAFETY: only clears FD_CLOEXEC on an fd the child inherited.
+        unsafe {
+            cmd.pre_exec(move || {
+                fcntl_setfd(BorrowedFd::borrow_raw(raw), FdFlags::empty())?;
+                Ok(())
+            });
+        }
+        let run = self.bash_cmd(cmd);
+        drop(writer);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = reader.read_to_end(&mut Vec::new());
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("a process bash started is still running after 30 s");
+        run
+    }
+
     /// `bash` run with `cwd` as the working directory, so a relative task
     /// argument resolves against it.
     pub fn bash_in(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> BashRun {
@@ -217,16 +263,21 @@ impl Fixture {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> BashRun {
+        let mut cmd = self.command(script, args, env);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        self.bash_cmd(cmd)
+    }
+
+    /// Runs `cmd` (from `command`) and collects its output and stub logs.
+    fn bash_cmd(&self, mut cmd: Command) -> BashRun {
         let root = self.root();
         let tmux_capture = root.join("tmux.txt");
         let notify_log = root.join("notify.txt");
         let _ = fs::remove_file(&tmux_capture);
         let _ = fs::remove_file(&notify_log);
 
-        let mut cmd = self.command(script, args, env);
-        if let Some(dir) = cwd {
-            cmd.current_dir(dir);
-        }
         let out = output_retrying(&mut cmd);
 
         BashRun {

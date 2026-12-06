@@ -500,6 +500,52 @@ fn cooldown_directory_touched_on_auth_failure() {
     assert_eq!(outcome, RunOutcome::Deferred(Deferral::AuthFailure));
 }
 
+/// The executor's cooldown marker cannot be touched (a dangling symlink
+/// into a missing directory): bash stops after the auth deferral's log
+/// entry, before the requeue.
+#[test]
+fn cooldown_touch_failure_aborts() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| {
+            std::os::unix::fs::symlink(
+                fx.root().join("missing/marker"),
+                fx.tasks().join(".auth-cooldown-alpha"),
+            )
+            .unwrap()
+        },
+        ..case(TASK, vec![(1, None, "STUB-AUTH-FAIL")])
+    };
+    let (rust, rx) = compare_abort("cooldown_touch", &c, ".auth-cooldown-alpha");
+    assert_eq!(rust.calls.len(), 1);
+    assert!(rust.tree.contains_key("run/t.md"));
+    assert!(!rust.tree.contains_key("inbox/t.md"));
+    assert!(!rust.tree.contains_key("run/t.state"));
+    assert!(rust.tree["DONE.md"].contains("DEFERRED (auth failure"));
+    assert!(!rx.root().join("missing").exists());
+}
+
+/// The refusal's `mv` fails (`review/t.md/t.md` is a non-empty directory):
+/// bash stops after the log entry, before notifying.
+#[test]
+fn refuse_move_failure_aborts() {
+    bashref_test!();
+    let c = Case {
+        projects: &[("demo", "# demo\n\n## Isolation\nbogus\n")],
+        prepare: |fx| {
+            let d = fx.tasks().join("review/t.md/t.md");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("x"), "").unwrap();
+        },
+        ..case(PROJECT_TASK, killed())
+    };
+    let (rust, _) = compare_abort("refuse_move", &c, "t.md");
+    assert!(rust.calls.is_empty());
+    assert_eq!(rust.tree["run/t.md"], PROJECT_TASK);
+    assert!(!rust.tree.contains_key("run/t.state"));
+    assert!(rust.tree["DONE.md"].contains("NEEDS REVIEW (worktree isolation: unrecognised"));
+}
+
 /// `inbox/t.md` is a directory: bash's `mv` moves the task into it.
 #[test]
 fn requeue_into_a_directory_moves_inside() {

@@ -472,6 +472,12 @@ fn grader_down_then_grade_only_resume_never_reruns() {
         )
     );
     assert_eq!(g.fx.calls().len(), 3, "two grading calls, one work call");
+    let runners: Vec<String> = g.fx.calls().into_iter().map(|c| c.runner).collect();
+    assert_eq!(
+        runners,
+        ["alpha", "beta", "beta"],
+        "work on alpha, grading on beta"
+    );
     assert_eq!(g.work_prompts().len(), 1, "the task never runs twice");
     // The pair keeps the first run's timestamp.
     let stem = reports[0].strip_suffix(".md").unwrap();
