@@ -705,6 +705,42 @@ fn task_vanishing_before_move() {
     assert!(e.calls().is_empty());
 }
 
+/// The session check is the picker's last step before it returns the file:
+/// a task removed there vanishes between the selection and the move.
+struct VanishingSessions(PathBuf);
+impl Sessions for VanishingSessions {
+    fn is_live(&self, _: &str) -> bool {
+        let _ = fs::remove_file(&self.0);
+        false
+    }
+}
+
+#[test]
+fn task_vanishing_between_selection_and_move() {
+    let mut e = env();
+    let src = e.task("gone", None, "");
+    let args = SweepArgs {
+        runner_flag: None,
+        task: None,
+        task_display: None,
+        dry_run: false,
+    };
+    let r = e.sweep_full(args, &VanishingSessions(src.clone()), &e.spawner);
+    let dest = e.tasks().join("run/gone.md");
+    assert_eq!(r.outcome, SweepOutcome::Refused, "{}", r.stderr);
+    assert_eq!(exit_code(&r.outcome), 1);
+    let prefix = format!(
+        "mv: cannot move '{}' to '{}': ",
+        src.display(),
+        dest.display()
+    );
+    assert!(r.stderr.starts_with(&prefix), "{}", r.stderr);
+    assert_eq!(r.stderr.lines().count(), 1, "{}", r.stderr);
+    assert!(!dest.exists());
+    assert!(!e.tasks().join("run/gone.state").exists());
+    assert!(e.calls().is_empty());
+}
+
 #[test]
 fn spawn_failure() {
     let mut e = env();
