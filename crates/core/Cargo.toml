@@ -6,3 +6,6 @@ edition.workspace = true
 [lib]
 name = "ai_core"
 path = "src/lib.rs"
+
+[dev-dependencies]
+tempfile = "3.27.0"
