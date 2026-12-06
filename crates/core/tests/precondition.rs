@@ -142,6 +142,9 @@ impl Notifier for Rec {
     fn critical(&self, title: &str, body: &str) {
         self.0.lock().unwrap().push((title.into(), body.into()));
     }
+    fn normal(&self, title: &str, body: &str) {
+        self.0.lock().unwrap().push((title.into(), body.into()));
+    }
 }
 
 fn ctx(root: &Path) -> Ctx {

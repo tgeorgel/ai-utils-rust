@@ -44,6 +44,9 @@ impl Notifier for LogNotifier {
             .borrow_mut()
             .push(format!("-u critical {title} {body}"));
     }
+    fn normal(&self, title: &str, body: &str) {
+        self.0.borrow_mut().push(format!("{title} {body}"));
+    }
 }
 
 #[derive(Default)]

@@ -4,12 +4,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// Sends critical notifications.
+/// Sends desktop notifications: bash `notify -u critical ...` and plain
+/// `notify ...`.
 pub trait Notifier {
     fn critical(&self, title: &str, body: &str);
+    fn normal(&self, title: &str, body: &str);
 }
 
-/// `notify-send -u critical`, only when it is on `PATH`; failures ignored.
+/// `notify-send [-u critical] <title> <body>`, only when it is on `PATH`;
+/// failures ignored.
 pub struct NotifySend;
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -21,16 +24,23 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
         })
 }
 
+fn notify_send(args: &[&str]) {
+    let Some(bin) = find_on_path("notify-send") else {
+        return;
+    };
+    let _ = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 impl Notifier for NotifySend {
     fn critical(&self, title: &str, body: &str) {
-        let Some(bin) = find_on_path("notify-send") else {
-            return;
-        };
-        let _ = Command::new(bin)
-            .args(["-u", "critical", title, body])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        notify_send(&["-u", "critical", title, body]);
+    }
+    fn normal(&self, title: &str, body: &str) {
+        notify_send(&[title, body]);
     }
 }

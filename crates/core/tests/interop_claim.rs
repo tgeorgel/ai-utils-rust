@@ -44,6 +44,7 @@ impl Sessions for NoSessions {
 struct Silent;
 impl Notifier for Silent {
     fn critical(&self, _: &str, _: &str) {}
+    fn normal(&self, _: &str, _: &str) {}
 }
 
 #[derive(Default)]

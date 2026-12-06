@@ -161,6 +161,20 @@ impl Config {
     pub fn test_timeout_min(&self) -> u64 {
         self.number("test_timeout_min", 20)
     }
+    /// `min_to_sec "${test_timeout_min:-20}"` (ai-eval): fractional minutes
+    /// allowed, never under one second.
+    pub fn test_timeout_sec(&self) -> u64 {
+        min_to_sec(self.non_empty("test_timeout_min").unwrap_or("20"))
+    }
+    /// `min_to_sec "${eval_timeout_min:-${task_timeout_min:-45}}"` (ai-eval),
+    /// on the raw values.
+    pub fn eval_timeout_sec(&self) -> u64 {
+        let raw = self
+            .non_empty("eval_timeout_min")
+            .or_else(|| self.non_empty("task_timeout_min"))
+            .unwrap_or("45");
+        min_to_sec(raw)
+    }
     /// `case ... in ''|*[!0-9]*|0) PRECONDITION_TIMEOUT_SEC=30`: never 0,
     /// which would mean no limit. `00` also reads as 30 (bash keeps it).
     pub fn precondition_timeout_sec(&self) -> u64 {
@@ -334,4 +348,44 @@ fn expand_home(v: &str, home: &str) -> Option<String> {
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// ai-eval's `min_to_sec`:
+/// `awk -v m="$1" 'BEGIN { s = int(m * 60); if (s < 1) s = 1; ... }'`.
+pub fn min_to_sec(raw: &str) -> u64 {
+    let secs = (awk_number(raw) * 60.0).trunc();
+    if secs < 1.0 { 1 } else { secs as u64 }
+}
+
+/// awk's string-to-number conversion: the longest leading decimal number
+/// (after blanks; sign, digits, fraction, exponent), else 0.
+fn awk_number(s: &str) -> f64 {
+    let b = s
+        .trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r'])
+        .as_bytes();
+    let digits = |mut i: usize| {
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        i
+    };
+    let start = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let mut end = digits(start);
+    if b.get(end) == Some(&b'.') {
+        end = digits(end + 1);
+    }
+    if !b[start..end].iter().any(u8::is_ascii_digit) {
+        return 0.0;
+    }
+    if matches!(b.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(b.get(end + 1), Some(b'+' | b'-')));
+        let exp_end = digits(end + 1 + sign);
+        if exp_end > end + 1 + sign {
+            end = exp_end;
+        }
+    }
+    std::str::from_utf8(&b[..end])
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0.0)
 }

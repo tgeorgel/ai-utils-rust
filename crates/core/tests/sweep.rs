@@ -48,6 +48,9 @@ impl Notifier for RecordingNotifier {
     fn critical(&self, title: &str, body: &str) {
         self.0.borrow_mut().push((title.into(), body.into()));
     }
+    fn normal(&self, title: &str, body: &str) {
+        self.0.borrow_mut().push((title.into(), body.into()));
+    }
 }
 
 /// A stdout the spawner can peek at.

@@ -1,9 +1,11 @@
 //! Project-file readers, mirroring `lib.sh`: `project_relationship_targets`
 //! (l.183), `canonical_project` (l.425), `project_working_dir` (l.753),
-//! `project_isolation` (l.870).
+//! `project_isolation` (l.870), `project_instructions` (l.818).
 
+use crate::providers::LEGACY_INSTRUCTIONS_HEADING;
 use crate::taskfile::{field, section};
 use crate::tree::Tree;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn read_lossy(path: &Path) -> Option<String> {
@@ -24,7 +26,7 @@ fn project_file(tree: &Tree, name: &str) -> PathBuf {
 }
 
 /// `basename "$x" | tr -cd '[:alnum:]._-'`.
-fn sanitise(raw: &str) -> String {
+pub(crate) fn sanitise(raw: &str) -> String {
     let trimmed = raw.trim_end_matches('/');
     let base = if trimmed.is_empty() {
         if raw.is_empty() { "" } else { "/" }
@@ -235,5 +237,88 @@ pub fn project_isolation(tree: &Tree, proj: &str) -> Result<Isolation, UnknownIs
             project: proj.to_owned(),
             value,
         }),
+    }
+}
+
+/// `project_instructions`: the prompt block for the instruction file a
+/// project names under `## Instructions`, else under the legacy heading
+/// ([`LEGACY_INSTRUCTIONS_HEADING`]). Returns bash's
+/// stdout; `""` when `proj` is empty, its file unreadable, or no value.
+///
+/// - The `## Instructions` section wins whenever it holds anything but
+///   newlines, even only blanks: then nothing is printed, the legacy heading is
+///   not consulted (a bash quirk kept on purpose).
+/// - The value is the first line with a field (a character other than space
+///   and tab), trimmed of `[:space:]`, one wrapping pair of backticks
+///   removed.
+/// - `~/x` is `<home>/x`, `/x` is absolute, anything else (bare `~`
+///   included) is relative to the project file's directory.
+/// - The file's contents lose every trailing newline and gain one. An
+///   unreadable file is reported on `err` and replaced by a notice.
+pub fn project_instructions(tree: &Tree, proj: &str, home: &Path, err: &mut dyn Write) -> String {
+    if proj.is_empty() {
+        return String::new();
+    }
+    let file = project_file(tree, proj);
+    let Some(c) = read_lossy(&file) else {
+        return String::new();
+    };
+    let mut raw = section(&c, "Instructions");
+    if raw.trim_end_matches('\n').is_empty() {
+        raw = section(&c, LEGACY_INSTRUCTIONS_HEADING);
+    }
+    let Some(line) = raw
+        .split('\n')
+        .find(|l| l.contains(|ch| ch != ' ' && ch != '\t'))
+    else {
+        return String::new();
+    };
+    let line = line.trim_matches(is_space);
+    let value = match line.strip_prefix('`').and_then(|l| l.strip_suffix('`')) {
+        Some(inner) => inner,
+        None => line,
+    };
+    if value.is_empty() {
+        return String::new();
+    }
+    let path = if let Some(rest) = value.strip_prefix("~/") {
+        format!("{}/{rest}", home.to_string_lossy())
+    } else if value.starts_with('/') {
+        value.to_owned()
+    } else {
+        format!("{}/{value}", dirname(&file.to_string_lossy()))
+    };
+    let mut out = format!("\n--- BEGIN PROJECT INSTRUCTIONS ---\nSource: {path}\n\n");
+    let contents = Path::new(&path)
+        .is_file()
+        .then(|| std::fs::read(&path).ok())
+        .flatten();
+    match contents {
+        Some(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            out.push_str(text.trim_end_matches('\n'));
+            out.push('\n');
+        }
+        None => {
+            let _ = writeln!(err, "Project instructions unavailable: {path}");
+            out.push_str("The referenced instruction file could not be read. Report this missing context explicitly; do not claim to have followed it.\n");
+        }
+    }
+    out.push_str("\n--- END PROJECT INSTRUCTIONS ---\n");
+    out
+}
+
+/// POSIX `dirname`.
+fn dirname(p: &str) -> String {
+    let t = p.trim_end_matches('/');
+    if t.is_empty() {
+        return if p.is_empty() { ".".into() } else { "/".into() };
+    }
+    match t.rfind('/') {
+        None => ".".into(),
+        Some(i) => {
+            let d = t[..i].trim_end_matches('/');
+            if d.is_empty() { "/".into() } else { d.into() }
+        }
     }
 }

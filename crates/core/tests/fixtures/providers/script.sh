@@ -1,0 +1,43 @@
+# Scriptable offline provider for run parity tests. Safe under `set -euo pipefail`.
+#
+# `stub_dir` comes from config (config keys reach a provider as shell or
+# environment variables). Not `script_dir`: lib.sh `load_config` declares a
+# local of that name, so a config line setting it would vanish with the call. Call N of ai_run (1-based, counted from the files
+# already in calls/, so it survives one shell per call) records:
+#   calls/N.prompt  the prompt, raw
+#   calls/N.args    model, workdir and timeout, one per line
+# and plays responses/N:
+#   rc=<n>
+#   stderr=<text>   (optional)
+#   <response text, to the end of the file>
+# A missing responses/N is reported on stderr and returns 97.
+ai_run() {
+    local dir="${stub_dir:?stub_dir is not set}" n=1 resp line2 skip=2
+    mkdir -p "$dir/calls"
+    while [ -e "$dir/calls/$n.prompt" ]; do n=$((n + 1)); done
+    printf '%s' "$1" > "$dir/calls/$n.prompt"
+    printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "$dir/calls/$n.args"
+    resp="$dir/responses/$n"
+    if [ ! -f "$resp" ]; then
+        : > "$5"
+        printf 'script.sh: no responses/%s\n' "$n" > "$6"
+        return 97
+    fi
+    line2=$(sed -n '2p' "$resp")
+    case "$line2" in
+        stderr=*) printf '%s\n' "${line2#stderr=}" > "$6"; skip=3 ;;
+        *) : > "$6" ;;
+    esac
+    { printf 'STUB-RESULT\n'; tail -n "+$skip" "$resp"; } > "$5"
+    return "$(sed -n '1s/^rc=//p' "$resp")"
+}
+ai_json_text() {
+    if [ "$(head -n 1 "$1" 2>/dev/null)" = STUB-RESULT ]; then
+        tail -n +2 "$1"
+    fi
+    return 0
+}
+ai_usage_table() { printf '## Token Usage\n\n| in | out |\n|----|-----|\n| 1 | 2 |\n' > "$2"; }
+ai_is_auth_failure() { grep -q 'STUB-AUTH-FAIL' "$1" 2>/dev/null; }
+ai_model_alias() { case "$1" in big) printf 'stub-large\n' ;; *) printf '%s\n' "$1" ;; esac; }
+ai_preamble_extra() { printf 'extra for %s\n' "$(basename "$1")"; }

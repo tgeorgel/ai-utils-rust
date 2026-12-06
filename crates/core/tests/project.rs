@@ -121,3 +121,54 @@ fn isolation_unknown_is_error() {
         "project 'bad-iso': unrecognised ## Isolation 'sometimes' (expected worktree or shared)"
     );
 }
+
+fn instructions_tree(body: &str) -> (tempfile::TempDir, Tree) {
+    let tmp = tempfile::tempdir().unwrap();
+    let projects = tmp.path().join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join("p.md"), body).unwrap();
+    std::fs::write(projects.join("notes.md"), "a\n\nb\n\n").unwrap();
+    let t = Tree::new(tmp.path());
+    (tmp, t)
+}
+
+#[test]
+fn project_instructions_block() {
+    let (tmp, t) = instructions_tree("## Instructions\n `notes.md` \n");
+    let mut err = Vec::new();
+    let out = project_instructions(&t, "p", Path::new(HOME), &mut err);
+    let src = tmp.path().join("projects/notes.md");
+    assert_eq!(
+        out,
+        format!(
+            "\n--- BEGIN PROJECT INSTRUCTIONS ---\nSource: {}\n\na\n\nb\n\n--- END PROJECT INSTRUCTIONS ---\n",
+            src.display()
+        )
+    );
+    assert!(err.is_empty());
+}
+
+#[test]
+fn project_instructions_unreadable_file_warns() {
+    let (_tmp, t) = instructions_tree("## Instructions\n~/gone.md\n");
+    let mut err = Vec::new();
+    let out = project_instructions(&t, "p", Path::new(HOME), &mut err);
+    assert!(out.contains("Source: /home/u/gone.md\n"), "{out}");
+    assert!(out.contains("could not be read"), "{out}");
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "Project instructions unavailable: /home/u/gone.md\n"
+    );
+}
+
+/// bash quirk: an `## Instructions` section holding only blanks is not
+/// empty to `[ -n "$raw" ]`, so the legacy heading is never read and
+/// nothing is printed.
+#[test]
+fn blank_instructions_mask_the_legacy_heading() {
+    let (_tmp, t) = instructions_tree("## Instructions\n   \n## CLAUDE.md\nnotes.md\n");
+    let mut err = Vec::new();
+    assert_eq!(project_instructions(&t, "p", Path::new(HOME), &mut err), "");
+    let (_tmp, t) = instructions_tree("## Instructions\n\n## CLAUDE.md\nnotes.md\n");
+    assert!(project_instructions(&t, "p", Path::new(HOME), &mut err).contains("Source: "));
+}

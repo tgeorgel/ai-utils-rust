@@ -23,6 +23,25 @@ fi
 
 const NOTIFY_STUB: &str = "#!/bin/bash\nprintf \"%s\\n\" \"$*\" >> \"$NOTIFY_LOG\"\n";
 
+/// The instant every bash run of a fixture sees (`date` shim, `TZ=UTC`):
+/// 2026-12-06 09:41:00 UTC. The Rust side of a parity test uses the same.
+pub const FIXED_EPOCH: i64 = 1_796_550_060;
+
+/// `date` on the fixture `PATH`: the real (GNU) `date` at `AIU_FIXED_EPOCH`.
+/// A call naming its own date (`-d`, `-r`, `-f`) passes through unchanged,
+/// so it is never handed two dates.
+const DATE_SHIM: &str = r#"#!/bin/bash
+if [ -n "${AIU_FIXED_EPOCH:-}" ]; then
+    for a in "$@"; do
+        case "$a" in
+            -d*|--date*|-r*|--reference*|-f*|--file*) exec "$AIU_REAL_DATE" "$@" ;;
+        esac
+    done
+    exec "$AIU_REAL_DATE" -d "@$AIU_FIXED_EPOCH" "$@"
+fi
+exec "$AIU_REAL_DATE" "$@"
+"#;
+
 const PROVIDER_FUNCTIONS: [&str; 6] = [
     "ai_run",
     "ai_json_text",
@@ -31,6 +50,15 @@ const PROVIDER_FUNCTIONS: [&str; 6] = [
     "ai_model_alias",
     "ai_preamble_extra",
 ];
+
+/// One `ai_run` call recorded by the `script.sh` provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StubCall {
+    /// The prompt, raw.
+    pub prompt: Vec<u8>,
+    /// Model, workdir, timeout.
+    pub args: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BashRun {
@@ -55,15 +83,23 @@ impl Fixture {
             .tempdir()
             .expect("create fixture dir");
         let root = dir.path();
-        for sub in ["tasks/inbox", "app/providers", "bin"] {
+        for sub in [
+            "tasks/inbox",
+            "app/providers",
+            "bin",
+            "script/calls",
+            "script/responses",
+        ] {
             fs::create_dir_all(root.join(sub)).expect("create fixture subdir");
         }
         let reference = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/ai-utils");
-        for name in ["ai-task", "lib.sh"] {
+        for name in ["ai-task", "ai-eval", "lib.sh"] {
             fs::copy(reference.join(name), root.join("app").join(name)).expect("copy reference");
         }
         write_executable(&root.join("bin/tmux"), TMUX_STUB);
         write_executable(&root.join("bin/notify-send"), NOTIFY_STUB);
+        let date_shim = DATE_SHIM.replace("$AIU_REAL_DATE", &real_date().to_string_lossy());
+        write_executable(&root.join("bin/date"), &date_shim);
         let tasks = root.join("tasks");
         Fixture { dir, tasks }
     }
@@ -94,10 +130,49 @@ impl Fixture {
         &self.tasks
     }
 
-    /// Writes `app/config` and returns the text for the Rust `Config::parse`.
+    /// Writes `app/config` and returns the text for the Rust `Config::parse`
+    /// (with this fixture's root as home). A `stub_dir=$HOME/script` line
+    /// comes first, for the `script.sh` provider; `text` may override it.
     pub fn config(&self, text: &str) -> String {
-        fs::write(self.root().join("app/config"), text).expect("write config");
-        text.to_string()
+        let text = format!("stub_dir=$HOME/script\n{text}");
+        fs::write(self.root().join("app/config"), &text).expect("write config");
+        text
+    }
+
+    /// Installs `providers/<runner>.sh` as the scriptable `script.sh`
+    /// provider: see `respond` and `calls`.
+    pub fn script_provider(&self, runner: &str) {
+        let src =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/providers/script.sh");
+        fs::copy(src, self.root().join(format!("app/providers/{runner}.sh")))
+            .expect("copy script provider");
+    }
+
+    /// Scripts the outcome of `ai_run` call `n` (1-based): its status, an
+    /// optional stderr line, and the response text.
+    pub fn respond(&self, n: usize, rc: i32, stderr: Option<&str>, text: &str) {
+        let mut body = format!("rc={rc}\n");
+        if let Some(e) = stderr {
+            body.push_str(&format!("stderr={e}\n"));
+        }
+        body.push_str(text);
+        fs::write(self.root().join(format!("script/responses/{n}")), body).expect("write response");
+    }
+
+    /// Every `ai_run` call recorded so far, in call order.
+    pub fn calls(&self) -> Vec<StubCall> {
+        let dir = self.root().join("script/calls");
+        (1..)
+            .map_while(|n| {
+                let prompt = fs::read(dir.join(format!("{n}.prompt"))).ok()?;
+                let args = fs::read_to_string(dir.join(format!("{n}.args")))
+                    .expect("read call args")
+                    .lines()
+                    .map(str::to_string)
+                    .collect();
+                Some(StubCall { prompt, args })
+            })
+            .collect()
     }
 
     /// Installs a provider whose six functions all do nothing.
@@ -146,6 +221,8 @@ impl Fixture {
                 "PATH",
                 format!("{}:{system_path}", root.join("bin").display()),
             )
+            .env("TZ", "UTC")
+            .env("AIU_FIXED_EPOCH", FIXED_EPOCH.to_string())
             .env("TMUX_CAPTURE", &tmux_capture)
             .env("NOTIFY_LOG", &notify_log);
         for (k, v) in env {
@@ -180,7 +257,7 @@ impl Fixture {
     /// A new fixture with the same tree and the same file mtimes.
     pub fn clone_tree(&self) -> Fixture {
         let copy = Fixture::new();
-        for sub in ["tasks", "app", "bin"] {
+        for sub in ["tasks", "app", "bin", "script"] {
             let _ = fs::remove_dir_all(copy.root().join(sub));
             copy_tree(&self.root().join(sub), &copy.root().join(sub));
         }
@@ -203,6 +280,16 @@ fn output_retrying(cmd: &mut Command) -> std::process::Output {
             r => return r.expect("run ai-task"),
         }
     }
+}
+
+/// The system `date`, resolved on the test process `PATH` (never the
+/// fixture's own `bin/`), `/bin/date` when none is found.
+fn real_date() -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|d| d.join("date"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("/bin/date"))
 }
 
 fn write_executable(path: &Path, text: &str) {
