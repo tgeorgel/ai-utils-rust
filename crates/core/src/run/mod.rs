@@ -304,11 +304,14 @@ impl Run<'_> {
 
     fn go(&mut self, out: &mut dyn Write, err: &mut dyn Write) -> Step<RunOutcome> {
         let tree = &self.ctx.tree;
-        // bash reads the task with awk here; an unreadable file stops it.
-        let content = std::fs::read(self.task_file)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .map_err(|e| abort_io(err, self.task_file, &e))?;
-        let project = project_from_task(&content);
+        // bash reads the task file afresh at each step, with awk; an
+        // unreadable file stops it.
+        let read = |err: &mut dyn Write| {
+            std::fs::read(self.task_file)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .map_err(|e| abort_io(err, self.task_file, &e))
+        };
+        let project = project_from_task(&read(err)?);
 
         // The project lock: one per repository, shared across runners, held
         // until the run returns.
@@ -358,6 +361,9 @@ impl Run<'_> {
             }
         }
 
+        // Read again after the lock wait, as bash's `model_from_task` and
+        // `awaiting_eval_from_task` do: the file may have changed meanwhile.
+        let content = read(err)?;
         let mut model_raw = model_from_task(&content);
         if model_raw.is_empty() {
             model_raw = self.ctx.cfg.default_model().unwrap_or_default();

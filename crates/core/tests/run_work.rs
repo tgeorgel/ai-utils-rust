@@ -345,3 +345,46 @@ fn grade_only_resume_skips_the_work_phase() {
     assert_eq!(names.len(), 1, "{names:?}");
     assert!(!fx.tasks().join("run/t.state").exists());
 }
+
+/// The model is read after the project lock wait, as bash's
+/// `model_from_task` reads the file then: a `## Model` written while the
+/// run waits is the one used.
+#[test]
+fn model_read_after_the_lock_wait() {
+    let (fx, cfg, task) = fixture("# t\n\n## Project\ndemo\n", "");
+    std::fs::create_dir_all(fx.tasks().join("projects")).unwrap();
+    std::fs::write(fx.tasks().join("projects/demo.md"), "# demo\n").unwrap();
+    fx.respond(1, 137, None, "");
+    let lock = fx.tasks().join(".locks/demo.lock");
+    let held = ai_core::locks::lock_exclusive(&lock, Duration::ZERO).unwrap();
+    let file = task.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(&file, "# t\n\n## Project\ndemo\n\n## Model\nbig\n").unwrap();
+        drop(held);
+    });
+    let ctx = support::eval::ctx(&fx, &cfg);
+    let notifier = LogNotifier::default();
+    let proposals = Proposals::default();
+    let deps = ai_core::run::RunDeps {
+        notifier: &notifier,
+        proposals: &proposals,
+        now: &fixed_now,
+        project_lock_wait: Some(Duration::from_secs(10)),
+    };
+    let args = ai_core::run::RunArgs {
+        task_file: &task,
+        runner_flag: None,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let o = ai_core::run::run(&ctx, &args, &deps, &mut out, &mut err);
+    writer.join().unwrap();
+    assert_eq!(
+        o,
+        RunOutcome::Deferred(Deferral::Interrupted { status: 137 })
+    );
+    let calls = fx.calls();
+    assert_eq!(calls.len(), 1);
+    // script.sh's alias table: `big` is `stub-large`.
+    assert_eq!(calls[0].args[0], "stub-large");
+}

@@ -274,6 +274,7 @@ fn state_file_written_then_removed() {
         )
     };
     assert_eq!(seen(&rx), seen(&bx));
+    assert_retries_unchanged(&rust, &c);
     assert_eq!(
         seen(&rx),
         "task=t\nrunner=alpha\nsession=ai-alpha-t\nstarted=<TS>\n"

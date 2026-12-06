@@ -187,6 +187,25 @@ fn work_prompt_instructions_and_extra() {
     assert_eq!(err, "");
 }
 
+/// `TASK_TEXT=$(cat "$TASK_FILE")` failing stops bash (`set -e`) before
+/// `project_instructions` runs: an error, and no instruction warning.
+#[test]
+fn work_prompt_unreadable_task_is_an_error_before_instructions() {
+    let e = env("# t\n", "\n## Instructions\nmissing.md\n");
+    // With the task readable, these instructions do warn.
+    let (_, _, warned) = work(&e, "p", &Stub::default());
+    assert!(
+        warned.starts_with("Project instructions unavailable: "),
+        "{warned}"
+    );
+
+    std::fs::remove_file(&e.task).unwrap();
+    let mut err = Vec::new();
+    let r = work_prompt(&e.ctx, &e.task, "p", &Stub::default(), &mut err);
+    assert_eq!(r.unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert_eq!(String::from_utf8(err).unwrap(), "");
+}
+
 #[test]
 fn work_prompt_task_text_lossy_and_nul_dropped() {
     let e = env("", "");
