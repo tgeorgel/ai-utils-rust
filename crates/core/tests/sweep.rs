@@ -64,7 +64,7 @@ impl Write for SharedBuf {
 }
 impl SharedBuf {
     fn text(&self) -> String {
-        String::from_utf8(self.0.borrow().clone()).unwrap()
+        String::from_utf8_lossy(&self.0.borrow()).into_owned()
     }
 }
 
@@ -404,6 +404,55 @@ fn precondition_pass_error_refuses() {
     assert!(e.calls().is_empty());
     assert_eq!(e.pruned.get(), 0);
     assert!(!e.ctx.tree.inbox_lock().exists(), "refused before the lock");
+}
+
+/// The marker the precondition pass writes is the one the picker reads, for
+/// every name: raw bytes, and a file named exactly `.md` keeps its name
+/// (`basename .md .md` is `.md`).
+#[test]
+fn non_utf8_name_with_failing_precondition_waits() {
+    use std::os::unix::ffi::OsStrExt;
+    let e = env();
+    let stem = OsStr::from_bytes(b"caf\xe9");
+    let mut file = stem.to_owned();
+    file.push(".md");
+    let p = e.ctx.tree.inbox().join(&file);
+    let body = "# x\n\n## Runner\nbeta\n\n## Precondition\nfalse\n";
+    if let Err(err) = fs::write(&p, body) {
+        eprintln!("skipped: this filesystem rejects non-UTF-8 file names ({err})");
+        return;
+    }
+    for _ in 0..2 {
+        let r = e.sweep(None, None, false);
+        assert_eq!(r.outcome, SweepOutcome::NothingEligible, "{}", r.stderr);
+        assert!(p.exists());
+        assert!(e.ctx.tree.precondition().join(stem).is_file());
+    }
+    // stdout carries the raw name, like bash's echo.
+    let raw = e.out.0.borrow().clone();
+    assert!(raw.starts_with(b"Waiting on precondition: caf\xe9 (1)\n"));
+    assert!(e.calls().is_empty());
+    assert_eq!(e.notes().len(), 1, "the marker survives the cleanup");
+}
+
+#[test]
+fn file_named_dot_md_with_failing_precondition_waits() {
+    let e = env();
+    let p = e.ctx.tree.inbox().join(".md");
+    fs::write(&p, "# x\n\n## Runner\nbeta\n\n## Precondition\nfalse\n").unwrap();
+    for _ in 0..2 {
+        let r = e.sweep(None, None, false);
+        assert_eq!(r.outcome, SweepOutcome::NothingEligible, "{}", r.stderr);
+        assert!(
+            r.stdout.starts_with("Waiting on precondition: .md (1)\n"),
+            "{}",
+            r.stdout
+        );
+        assert!(p.exists());
+        assert!(e.ctx.tree.precondition().join(".md").is_file());
+    }
+    assert!(e.calls().is_empty());
+    assert_eq!(e.notes().len(), 1);
 }
 
 /// A stdout that refuses every write.

@@ -115,3 +115,23 @@ fn awaiting_eval_first_token() {
         ""
     );
 }
+
+/// `basename "$f" .md` on raw bytes: the suffix stays when it is the whole name.
+#[test]
+fn task_stem_and_name() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let cases: [(&[u8], &[u8]); 5] = [
+        (b"a.md", b"a"),
+        (b"a.b.md", b"a.b"),
+        (b".md", b".md"),
+        (b"..md", b"."),
+        (b"caf\xe9.md", b"caf\xe9"),
+    ];
+    for (file, stem) in cases {
+        let p = Path::new("/x/inbox").join(OsStr::from_bytes(file));
+        assert_eq!(task_stem(&p).as_bytes(), stem, "{p:?}");
+    }
+    assert_eq!(task_name(Path::new("/x/caf\u{e9}.md")), "caf\u{e9}");
+    assert_eq!(task_name(Path::new("/x/.md")), ".md");
+}

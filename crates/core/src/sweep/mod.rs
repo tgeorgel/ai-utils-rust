@@ -19,7 +19,7 @@ use crate::picker::{
 };
 use crate::precondition::{precondition_check, refresh_preconditions};
 use crate::providers::load_provider;
-use crate::queue::{dep_satisfied, inbox_by_age};
+use crate::queue::{dep_satisfied, inbox_by_age, task_name};
 use crate::taskfile::depends_on_from_task;
 use crate::tree::Tree;
 use chrono::NaiveDateTime;
@@ -104,18 +104,6 @@ pub(crate) fn read_lossy(path: &Path) -> String {
     fs::read(path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default()
-}
-
-/// `basename "$f" .md`: the suffix is kept when it is the whole name.
-pub(crate) fn task_name(path: &Path) -> String {
-    let n = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match n.strip_suffix(".md") {
-        Some(s) if !s.is_empty() => s.to_owned(),
-        _ => n,
-    }
 }
 
 /// `write_run_state`: `run/<task>.state`, which says which runner owns an

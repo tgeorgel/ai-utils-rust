@@ -5,13 +5,14 @@
 use crate::ctx::Ctx;
 use crate::notify::Notifier;
 use crate::project::{canonical_project, project_working_dir_with_home};
-use crate::queue::inbox_by_age;
+use crate::queue::{inbox_by_age, task_stem};
 use crate::taskfile::project_from_task;
 use crate::tree::Tree;
 use chrono::NaiveDateTime;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -255,17 +256,19 @@ pub fn refresh_preconditions(
         if !has_section(&content) || !filter(&f, &content) {
             continue;
         }
-        let Some(name) = f.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let name = name.strip_suffix(".md").unwrap_or(name);
-        let marker = dir.join(name);
+        // The picker reads the marker under the same raw name.
+        let stem = task_stem(&f);
+        let raw = stem.as_bytes();
+        let name = stem.to_string_lossy();
+        let marker = dir.join(&stem);
         let timeout = ctx.cfg.precondition_timeout_sec();
         match precondition_check(&ctx.tree, &f, timeout, &ctx.home) {
             Ok(()) => {
                 if marker.is_file() {
                     let _ = fs::remove_file(&marker);
-                    writeln!(out, "Precondition met, task claimable again: {name}")?;
+                    out.write_all(b"Precondition met, task claimable again: ")?;
+                    out.write_all(raw)?;
+                    out.write_all(b"\n")?;
                 }
             }
             Err(failure) => {
@@ -282,11 +285,9 @@ pub fn refresh_preconditions(
                 let mut tmp = tempfile::Builder::new().prefix(".tmp.").tempfile_in(dir)?;
                 write!(tmp, "since: {first}\nchecked: {stamp}\n{report}\n")?;
                 tmp.persist(&marker).map_err(|e| e.error)?;
-                writeln!(
-                    out,
-                    "Waiting on precondition: {name} ({})",
-                    field(&report, "exit")
-                )?;
+                out.write_all(b"Waiting on precondition: ")?;
+                out.write_all(raw)?;
+                writeln!(out, " ({})", field(&report, "exit"))?;
                 if since.is_empty()
                     && let Some(n) = notify
                 {

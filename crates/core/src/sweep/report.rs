@@ -2,11 +2,11 @@
 //! run. The classification is `queue::blocked_inbox_tasks`, the one
 //! classifier the dashboard also reads; this adds the runner partition.
 
-use super::{read_lossy, task_name};
+use super::read_lossy;
 use crate::ctx::Ctx;
 use crate::notify::Notifier;
 use crate::picker::Invocation;
-use crate::queue::{DepLocation, blocked_inbox_tasks, inbox_by_age};
+use crate::queue::{DepLocation, blocked_inbox_tasks, inbox_by_age, task_name};
 use crate::taskfile::runner_from_task;
 use std::fmt::Write as _;
 use std::io::{self, Write};

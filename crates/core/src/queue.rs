@@ -4,6 +4,7 @@
 
 use crate::taskfile::depends_on_from_task;
 use crate::tree::Tree;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,22 @@ fn read_lossy(path: &Path) -> String {
     fs::read(path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default()
+}
+
+/// `basename "$f" .md`, raw bytes: the suffix is kept when it is the whole
+/// name. The one task name the precondition marker, the picker and the
+/// claim all use.
+pub fn task_stem(path: &Path) -> OsString {
+    let n = path.file_name().unwrap_or_default().as_bytes();
+    match n.strip_suffix(b".md") {
+        Some(s) if !s.is_empty() => OsStr::from_bytes(s).to_owned(),
+        _ => OsStr::from_bytes(n).to_owned(),
+    }
+}
+
+/// [`task_stem`] as text (lossy), for messages, sessions and state files.
+pub fn task_name(path: &Path) -> String {
+    task_stem(path).to_string_lossy().into_owned()
 }
 
 /// `inbox_by_age` (ai-task): `find "$INBOX" -maxdepth 1 -type f -name '*.md'

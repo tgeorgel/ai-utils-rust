@@ -3,7 +3,7 @@
 
 use crate::ctx::Ctx;
 use crate::providers::load_provider;
-use crate::queue::{dep_satisfied, inbox_by_age};
+use crate::queue::{dep_satisfied, inbox_by_age, task_name, task_stem};
 use crate::taskfile::{awaiting_eval_from_task, runner_from_task};
 use crate::worktree::worktree_blocker;
 use std::fs;
@@ -189,15 +189,13 @@ pub fn select_candidate(
         if !runner_available(ctx, &r, now) || !grader_available(ctx, c, now) {
             continue;
         }
-        let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned());
-        let name = stem.unwrap_or_default();
-        if precond_dir.join(&name).exists() {
+        if precond_dir.join(task_stem(&f)).exists() {
             continue;
         }
         if worktree_blocker(&ctx.tree, &f, &ctx.home).is_some() {
             continue;
         }
-        if sessions.is_live(&session_name(&r, &name)) {
+        if sessions.is_live(&session_name(&r, &task_name(&f))) {
             continue;
         }
         return Some(f);
