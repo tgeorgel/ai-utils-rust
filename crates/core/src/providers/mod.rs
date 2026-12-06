@@ -89,12 +89,12 @@ pub enum LoadError {
     SourceFailed { runner: String, file: PathBuf },
 }
 
-/// The six functions a shell provider must define, in bash's check order.
 /// The legacy project-file heading naming an instruction file, read by
 /// `project::project_instructions` after `## Instructions`. Project metadata,
 /// not a provider selection; it lives here because it carries a vendor name.
 pub const LEGACY_INSTRUCTIONS_HEADING: &str = "CLAUDE.md";
 
+/// The six functions a shell provider must define, in bash's check order.
 pub const CONTRACT_FUNCTIONS: [&str; 6] = [
     "ai_run",
     "ai_json_text",
