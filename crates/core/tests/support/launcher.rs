@@ -68,8 +68,26 @@ impl Fixture {
         Fixture { dir, tasks }
     }
 
-    fn root(&self) -> &Path {
+    /// The fixture root: `HOME` of the bash run, and what `snapshot` and
+    /// `mask_run` mask as `<TREE>`.
+    pub fn root(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// `run` with stdout, stderr, tmux arguments and notifications masked
+    /// against this fixture's root.
+    pub fn mask_run(&self, run: &BashRun) -> BashRun {
+        let m = |s: &str| super::mask(s, self.root());
+        BashRun {
+            stdout: m(&run.stdout),
+            stderr: m(&run.stderr),
+            status: run.status,
+            tmux_args: run
+                .tmux_args
+                .as_ref()
+                .map(|v| v.iter().map(|a| m(a)).collect()),
+            notifications: run.notifications.iter().map(|n| m(n)).collect(),
+        }
     }
 
     pub fn tasks(&self) -> &Path {
@@ -123,7 +141,7 @@ impl Fixture {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out = cmd.output().expect("run ai-task");
+        let out = output_retrying(&mut cmd);
 
         BashRun {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -154,6 +172,23 @@ impl Fixture {
             copy_tree(&self.root().join(sub), &copy.root().join(sub));
         }
         copy
+    }
+}
+
+/// `cmd.output()`, retried on ETXTBSY: another test thread may have forked
+/// while one of our executables was still open for writing, and the child
+/// holds that descriptor until it execs.
+fn output_retrying(cmd: &mut Command) -> std::process::Output {
+    const ETXTBSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        match cmd.output() {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => return r.expect("run ai-task"),
+        }
     }
 }
 

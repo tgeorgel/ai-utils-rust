@@ -10,6 +10,7 @@ pub mod precondition;
 pub mod project;
 pub mod providers;
 pub mod queue;
+pub mod sweep;
 pub mod taskfile;
 pub mod tree;
 pub mod worktree;

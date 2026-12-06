@@ -117,6 +117,17 @@ pub fn grader_available(ctx: &Ctx, content: &str, now: SystemTime) -> bool {
     cooldown_clear(ctx, &g, now).unwrap_or(true)
 }
 
+/// The providers directory: same resolution as `load_provider`, but `$HOME`
+/// comes from `Ctx::home`.
+pub fn providers_dir(ctx: &Ctx) -> PathBuf {
+    ctx.providers_dir.clone().unwrap_or_else(|| {
+        match ctx.cfg.get("providers_dir").filter(|v| !v.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => ctx.home.join(".config/ai-utils/providers"),
+        }
+    })
+}
+
 /// The invocation's normalised `--runner` filter.
 pub struct Invocation<'a> {
     pub runner: Option<&'a str>,
@@ -145,13 +156,7 @@ pub fn select_candidate(
     err: &mut dyn Write,
 ) -> Option<PathBuf> {
     let default = ctx.cfg.default_runner();
-    // Same resolution as load_provider, but `$HOME` comes from `Ctx::home`.
-    let providers_dir = ctx.providers_dir.clone().unwrap_or_else(|| {
-        match ctx.cfg.get("providers_dir").filter(|v| !v.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => ctx.home.join(".config/ai-utils/providers"),
-        }
-    });
+    let providers_dir = providers_dir(ctx);
     for f in inbox_by_age(&ctx.tree) {
         if !f.is_file() {
             continue;
