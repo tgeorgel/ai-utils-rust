@@ -123,3 +123,44 @@ Notification via `tauri-plugin-notification`.
 
 The webview's asset requests were logged as `499` (client closed) on the
 first load on macOS, yet the page ran; not investigated.
+
+## Verdict (Task 7)
+
+| Spec | Verdict |
+|---|---|
+| §5.1 commands, `u8` exit codes, stdout/stderr split | **holds** (macOS + Linux) |
+| §5.1 shims | **adjust**: `legacy:<script>` commands take the raw argument vector after `--` and parse the old flags themselves; the shim is `exec ai legacy:<script> -- "$@"`. Clap cannot own `-n`/`-q`/`-v` (reserved by the framework; declaring one breaks every command) |
+| §5.1 start time | **holds**: 6.4 ms (macOS), ≤ 13.5 ms (Linux in Docker) |
+| §5.1 no-DB boot / "DB created on first run" | **adjust**: the binary must create `~/.config/ai-utils/` itself (`mode=rwc` won't make the folder) and run migrations on boot, or keep sessions/cache off the DB (`cookie` session driver). Until then a fresh install serves 500s |
+| §5.1 running from cron/launchd/Tauri | **adjust**: `APP_BASE_PATH` does not load `.env`; `main` must chdir to the base (absolutising file arguments first) or the app must take every setting from the environment. Needs `.env`, `public/`, `resources/views/` beside it |
+| §5.1 SQLite concurrency | **holds**: 0 lock errors in 180 concurrent-writer runs per OS, default journal |
+| §5.2 detached runs + control socket | **holds** (macOS + Linux), with **adjust**: name sockets by a short run id, not `run/<task>.sock` (104-byte path limit on macOS), and refuse a second launch of a live id |
+| §5.3 live events over Reverb, AI Elements without the AI SDK runtime | **holds** on macOS (browser); Linux browser not verified. **Adjust**: Reverb is documented as local-development only, binds `0.0.0.0` by default and is a second process to supervise; the spec should name it as a supervised loopback-only child of the app |
+| §5.5 AI Elements | **holds** (type-only imports from `ai`); the `ai-elements` CLI misplaces files into the Rust `src/` — move them |
+| §5.5 PTY terminal | **holds** for bash over websocket (typing, Ctrl-C, resize) on macOS + Linux; **adjust**: Laravel Rust has no raw websocket routes, so the PTY bridge is a separate `tokio-tungstenite` listener (loopback, Origin check). In a Tauri window: not verified |
+| §6 Tauri bundling | **holds** for building `.app`, `.deb`, `.AppImage` and running the server as a sidecar; **adjust**: do not ship `.env` as a resource (dropped from the `.app`), pass settings as env vars; make the sidecar die with the shell on signals (orphaned on SIGTERM on Linux) |
+
+Not tested by this spike (not in its plan): the Laravel scheduler running inside the server (§5.2).
+
+### Still needs a human
+
+- Did the "Server ready" notification appear (macOS; and on a Linux desktop)?
+- Linux GUI: open the `.AppImage` on a real desktop, check the Chat page, the
+  terminal page, and that a run survives quitting the window.
+- Live browser-window resize of the terminal page (automation could not resize
+  the viewport).
+
+### Proposed spec edits (for approval before the phase 1c plan)
+
+1. §5.1: replace "a `legacy:*` command per script holding the old clap
+   definition" with "a `legacy:*` command per script taking the raw arguments
+   after `--`; old flags are parsed by hand (the framework reserves
+   `-n/-q/-v`)".
+2. §5.1: add "On start the binary creates `~/.config/ai-utils/`, runs pending
+   migrations, and does not depend on its working directory: the desktop shell
+   and the scheduler pass settings as environment variables."
+3. §5.2: `run/<run-id>.sock` with a short run id, recorded in
+   `run/<task>.state`; a second launch of a live run is refused.
+4. §5.3: Reverb runs as a loopback-only child process supervised by the app.
+5. §5.5: the PTY bridge is its own loopback websocket listener.
+6. §6: the sidecar exits when the shell does, even on a signal.
