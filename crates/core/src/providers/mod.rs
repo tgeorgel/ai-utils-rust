@@ -1,0 +1,125 @@
+//! The provider abstraction: the six-function contract of the bash tool
+//! (`reference/ai-utils/providers/CONTRACT.md`) as a trait.
+//!
+//! This is the only module tree allowed to name a vendor.
+
+pub mod shell;
+pub mod stub;
+
+use crate::config::Config;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// One headless agent call (`ai_run PROMPT MODEL_ID WORKDIR TIMEOUT_SEC JSON_OUT ERR_OUT`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRequest {
+    pub prompt: String,
+    /// Empty means the provider's default model.
+    pub model: String,
+    /// `None` means "do not set one" (passed to a shell provider as `""`).
+    pub workdir: Option<PathBuf>,
+    pub timeout: Duration,
+    /// Raw stdout of the CLI. Never merged with `err_out`.
+    pub json_out: PathBuf,
+    /// Raw stderr of the CLI.
+    pub err_out: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    pub streaming: bool,
+    pub resume: bool,
+    pub input: bool,
+}
+
+pub trait Provider: Send + Sync {
+    fn name(&self) -> &str;
+    /// The CLI's exit status verbatim, including `124` on timeout.
+    fn run(&self, req: &RunRequest) -> io::Result<i32>;
+    /// The response text; empty is normal.
+    fn json_text(&self, capture: &Path) -> String;
+    /// A `## Token Usage` fragment.
+    fn usage_table(&self, capture: &Path) -> String;
+    fn is_auth_failure(&self, capture: &Path) -> bool;
+    fn model_alias(&self, raw: &str) -> String;
+    /// Appended to the shared preamble; the task file is read only.
+    fn preamble_extra(&self, task_file: &Path) -> String;
+    fn capabilities(&self) -> Caps {
+        Caps {
+            streaming: false,
+            resume: false,
+            input: false,
+        }
+    }
+}
+
+/// Why a runner cannot be used. Messages are bash `load_provider`'s.
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("load_provider: no runner given")]
+    Empty,
+    #[error("load_provider: invalid runner name '{0}' (expected [a-z0-9_-]+)")]
+    InvalidName(String),
+    #[error("load_provider: unknown runner '{0}'")]
+    Unknown(String),
+    #[error(
+        "load_provider: provider '{runner}' does not define {function} (broken provider, refusing to run)"
+    )]
+    MissingFunction {
+        runner: String,
+        function: &'static str,
+    },
+    #[error("load_provider: failed to source provider for runner '{0}'")]
+    SourceFailed(String),
+}
+
+/// The six functions a shell provider must define, in bash's check order.
+pub const CONTRACT_FUNCTIONS: [&str; 6] = [
+    "ai_run",
+    "ai_json_text",
+    "ai_usage_table",
+    "ai_is_auth_failure",
+    "ai_model_alias",
+    "ai_preamble_extra",
+];
+
+/// Resolves a runner name to a provider. The name is normalised like bash
+/// (whitespace removed, lowercased) and must be `[a-z0-9_-]+`. Resolution:
+/// a compiled provider of that name (none until phase 1b), else
+/// `<providers_dir>/<name>.sh`, where the directory is the argument, else
+/// the `providers_dir` config key, else `~/.config/ai-utils/providers`.
+/// Never falls back to another runner.
+pub fn load_provider(
+    name: &str,
+    providers_dir: Option<&Path>,
+    cfg: &Config,
+) -> Result<Box<dyn Provider>, LoadError> {
+    let runner: String = name
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if runner.is_empty() {
+        return Err(LoadError::Empty);
+    }
+    let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-';
+    if !runner.chars().all(valid) {
+        return Err(LoadError::InvalidName(runner));
+    }
+    let dir = match providers_dir {
+        Some(d) => d.to_path_buf(),
+        None => match cfg.get("providers_dir").filter(|v| !v.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(".config/ai-utils/providers"),
+        },
+    };
+    let file = dir.join(format!("{runner}.sh"));
+    if !file.is_file() {
+        return Err(LoadError::Unknown(runner));
+    }
+    Ok(Box::new(shell::ShellProvider::load(runner, file, cfg)?))
+}
