@@ -13,6 +13,7 @@ macro_rules! bashref_test {
 }
 
 pub mod bashref;
+pub mod gitrepo;
 pub mod launcher;
 
 use std::path::Path;

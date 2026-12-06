@@ -8,3 +8,4 @@ pub mod providers;
 pub mod queue;
 pub mod taskfile;
 pub mod tree;
+pub mod worktree;
