@@ -156,6 +156,30 @@ pub fn depends_on_from_task_file(path: &Path) -> Option<String> {
     depends_on_from_task(&read_lossy(path)?)
 }
 
+/// `awaiting_eval_from_task` (lib.sh): `awk '/^## Awaiting-Eval/{found=1; next}
+/// found && /^[^#]/{print $1; exit} found && /^##/{exit}'`. The first token of
+/// the first body line; a whitespace-only line yields `""`; `""` when the
+/// section is absent or empty.
+pub fn awaiting_eval_from_task(c: &str) -> String {
+    let mut found = false;
+    for line in records(c) {
+        if line.starts_with("## Awaiting-Eval") {
+            found = true;
+        } else if found && is_body(line) {
+            return first_field(line).to_owned();
+        } else if found && line.starts_with("##") {
+            break;
+        }
+    }
+    String::new()
+}
+
+pub fn awaiting_eval_from_task_file(path: &Path) -> String {
+    read_lossy(path)
+        .map(|c| awaiting_eval_from_task(&c))
+        .unwrap_or_default()
+}
+
 /// `retries_from_task` (l.733): the first all-digit line after `## Retries`,
 /// before the next heading. Quirk: `2\r` is not all digits, so a CRLF file
 /// has no count. A count too large for `u32` reads as `None`.

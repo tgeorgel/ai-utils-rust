@@ -5,5 +5,6 @@ pub mod job;
 pub mod locks;
 pub mod project;
 pub mod providers;
+pub mod queue;
 pub mod taskfile;
 pub mod tree;
