@@ -217,8 +217,10 @@ pub fn run(
         return abort_io(err, &dir, &e);
     }
 
-    // Whatever happens below, the in-flight marker does not outlive the run.
-    let _state = StateGuard::new(tree, &task_name);
+    // Whatever happens below, the in-flight marker does not outlive the run;
+    // `go` drops it before the project lock, as bash's EXIT trap removes it
+    // while fd 9 is still open.
+    let state = StateGuard::new(tree, &task_name);
     write_run_state(
         tree,
         &task_name,
@@ -238,7 +240,7 @@ pub fn run(
         result_file,
         provider,
     };
-    match r.go(out, err) {
+    match r.go(state, out, err) {
         Ok(o) | Err(o) => o,
     }
 }
@@ -314,7 +316,12 @@ impl Run<'_> {
         mv(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))
     }
 
-    fn go(&mut self, out: &mut dyn Write, err: &mut dyn Write) -> Step<RunOutcome> {
+    fn go(
+        &mut self,
+        state: StateGuard,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> Step<RunOutcome> {
         let tree = &self.ctx.tree;
         // bash reads the task file afresh at each step, with awk; an
         // unreadable file stops it.
@@ -358,6 +365,8 @@ impl Run<'_> {
                 Err(LockError::Io(e)) => return Err(abort_io(err, &path, &e)),
             }
         };
+        // Declared after the lock, so dropped before it on every return.
+        let _state = state;
 
         // The isolation gate, on the canonical project.
         if !project.is_empty() {
