@@ -187,24 +187,39 @@ impl Env {
     }
 
     fn sweep_with(&self, args: SweepArgs, spawner: &dyn Spawner) -> Run {
-        self.out.0.borrow_mut().clear();
+        self.sweep_full(args, &self.sessions, spawner)
+    }
+
+    fn sweep_full(&self, args: SweepArgs, sessions: &dyn Sessions, spawner: &dyn Spawner) -> Run {
         let mut out = self.out.clone();
+        let (outcome, stderr) = self.sweep_to(args, sessions, spawner, &mut out);
+        Run {
+            outcome,
+            stdout: self.out.text(),
+            stderr,
+        }
+    }
+
+    fn sweep_to(
+        &self,
+        args: SweepArgs,
+        sessions: &dyn Sessions,
+        spawner: &dyn Spawner,
+        out: &mut dyn Write,
+    ) -> (SweepOutcome, String) {
+        self.out.0.borrow_mut().clear();
         let mut err = Vec::new();
         let prune = |_: &mut dyn Write| self.pruned.set(self.pruned.get() + 1);
         let deps = SweepDeps {
-            sessions: &self.sessions,
+            sessions,
             notifier: &self.notifier,
             spawner,
             prune: &prune,
             now: fixed_now,
             lock_wait: self.lock_wait,
         };
-        let outcome = sweep(&self.ctx, &args, &deps, &mut out, &mut err);
-        Run {
-            outcome,
-            stdout: self.out.text(),
-            stderr: String::from_utf8(err).unwrap(),
-        }
+        let outcome = sweep(&self.ctx, &args, &deps, out, &mut err);
+        (outcome, String::from_utf8(err).unwrap())
     }
 
     fn sweep(&self, runner: Option<&str>, task: Option<&Path>, dry_run: bool) -> Run {
@@ -371,6 +386,52 @@ fn failing_precondition_waits_and_next_is_claimed() {
     );
     assert!(!state.join("first").exists());
     assert!(!waiting.exists());
+}
+
+/// bash runs under `set -e`: a precondition pass that fails partway stops
+/// the launcher, it never claims a task that was not checked.
+#[test]
+fn precondition_pass_error_refuses() {
+    let mut e = env();
+    let waiting = e.precond("first", "false");
+    fs::write(e.ctx.tree.precondition(), "not a directory").unwrap();
+    let r = e.sweep(None, None, false);
+    assert_eq!(r.outcome, SweepOutcome::Refused, "{}", r.stdout);
+    assert_eq!(exit_code(&r.outcome), 1);
+    assert!(r.stderr.starts_with("ai-task: "), "{}", r.stderr);
+    assert_eq!(r.stderr.lines().count(), 1, "{}", r.stderr);
+    assert!(waiting.exists());
+    assert!(e.calls().is_empty());
+    assert_eq!(e.pruned.get(), 0);
+    assert!(!e.ctx.tree.inbox_lock().exists(), "refused before the lock");
+}
+
+/// A stdout that refuses every write.
+struct BrokenOut;
+impl Write for BrokenOut {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn dry_run_precondition_pass_error_refuses() {
+    let mut e = env();
+    e.precond("first", "false");
+    e.task("second", None, "");
+    let args = SweepArgs {
+        runner_flag: None,
+        task: None,
+        task_display: None,
+        dry_run: true,
+    };
+    let (outcome, stderr) = e.sweep_to(args, &e.sessions, &e.spawner, &mut BrokenOut);
+    assert_eq!(outcome, SweepOutcome::Refused);
+    assert_eq!(exit_code(&outcome), 1);
+    assert!(stderr.starts_with("ai-task: "), "{stderr}");
 }
 
 #[test]

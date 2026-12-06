@@ -363,7 +363,16 @@ pub fn sweep(
             } else {
                 (tree.precondition(), Some(deps.notifier))
             };
-            let _ = refresh_preconditions(ctx, &dir, notifier, now.1, &filter, out);
+            // bash's `set -e` stops here: never pick from a pass that did
+            // not check every task.
+            if let Err(e) = refresh_preconditions(ctx, &dir, notifier, now.1, &filter, out) {
+                let _ = writeln!(
+                    err,
+                    "ai-task: could not check preconditions in '{}': {e}",
+                    dir.display()
+                );
+                return SweepOutcome::Refused;
+            }
             dir
         }
         Some(task) => {
