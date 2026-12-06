@@ -24,10 +24,14 @@ fn bash_dry_run_on_empty_inbox() {
 #[test]
 fn mask_replaces_timestamps_and_tree() {
     let masked = support::mask(
-        "a 2026-12-06 09:41 b 2026-12-06 09:41:07 c 2026-12-06 d /x/tree/inbox/t.md",
+        "a 2026-12-06 09:41 b 2026-12-06 09:41:07 c 2026-12-06 d /x/tree/inbox/t.md \
+         e 2026-12-06_09-41_t.md f 2026-12-06_09:41-07",
         Path::new("/x/tree"),
     );
-    assert_eq!(masked, "a <TS> b <TS> c 2026-12-06 d <TREE>/inbox/t.md");
+    assert_eq!(
+        masked,
+        "a <TS> b <TS> c 2026-12-06 d <TREE>/inbox/t.md e <TS>_t.md f <TS>-07"
+    );
 }
 
 #[test]

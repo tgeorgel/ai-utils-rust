@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod ctx;
+pub mod eval;
 pub mod job;
 pub mod locks;
 pub mod notify;

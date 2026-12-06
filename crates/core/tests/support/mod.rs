@@ -19,8 +19,8 @@ pub mod launcher;
 use std::path::Path;
 
 /// Masks run-dependent text so bash and Rust output can be compared: every
-/// `YYYY-MM-DD HH:MM` or `YYYY-MM-DD HH:MM:SS` becomes `<TS>`, and the
-/// absolute fixture tree path becomes `<TREE>`.
+/// local timestamp matching `\d{4}-\d{2}-\d{2}[ _]\d{2}[:-]\d{2}(:\d{2})?`
+/// becomes `<TS>`, and the absolute fixture tree path becomes `<TREE>`.
 pub fn mask(s: &str, tree: &Path) -> String {
     let tree = tree.to_string_lossy();
     let replaced;
@@ -48,14 +48,17 @@ pub fn mask(s: &str, tree: &Path) -> String {
     out
 }
 
-/// Length of a timestamp at the start of `b`, if there is one.
+/// Length of a timestamp at the start of `b`, if there is one:
+/// `\d{4}-\d{2}-\d{2}[ _]\d{2}[:-]\d{2}(:\d{2})?`.
 fn timestamp_len(b: &[u8]) -> Option<usize> {
-    const SHAPE: &[u8] = b"dddd-dd-dd dd:dd";
+    const SHAPE: &[u8] = b"dddd-dd-dd_dd:dd";
     if b.len() < SHAPE.len() {
         return None;
     }
     let fits = SHAPE.iter().zip(b).all(|(s, c)| match s {
         b'd' => c.is_ascii_digit(),
+        b'_' => matches!(c, b' ' | b'_'),
+        b':' => matches!(c, b':' | b'-'),
         _ => s == c,
     });
     if !fits {

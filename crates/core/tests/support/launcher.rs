@@ -195,16 +195,28 @@ impl Fixture {
     }
 
     pub fn bash(&self, args: &[&str], env: &[(&str, &str)]) -> BashRun {
-        self.bash_from(None, args, env)
+        self.bash_from("ai-task", None, args, env)
     }
 
     /// `bash` run with `cwd` as the working directory, so a relative task
     /// argument resolves against it.
     pub fn bash_in(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> BashRun {
-        self.bash_from(Some(cwd), args, env)
+        self.bash_from("ai-task", Some(cwd), args, env)
     }
 
-    fn bash_from(&self, cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> BashRun {
+    /// Runs the bash `ai-eval` (next to `ai-task`, sourcing the same `lib.sh`
+    /// and `config`) with the fixture environment of `bash`.
+    pub fn eval(&self, args: &[&str], env: &[(&str, &str)]) -> BashRun {
+        self.bash_from("ai-eval", None, args, env)
+    }
+
+    fn bash_from(
+        &self,
+        script: &str,
+        cwd: Option<&Path>,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> BashRun {
         let root = self.root();
         let tmux_capture = root.join("tmux.txt");
         let notify_log = root.join("notify.txt");
@@ -212,7 +224,7 @@ impl Fixture {
         let _ = fs::remove_file(&notify_log);
 
         let system_path = std::env::var("PATH").unwrap_or_default();
-        let mut cmd = Command::new(root.join("app/ai-task"));
+        let mut cmd = Command::new(root.join("app").join(script));
         cmd.args(args)
             .env_clear()
             .env("HOME", root)
