@@ -68,11 +68,18 @@ fn inbox_empty(root: &Path) -> bool {
 
 /// `tNN` from a path or command line containing `/run/tNN.md`.
 fn claimed_name(text: &str) -> Option<String> {
-    let rest = &text[text.find("/run/")? + 5..];
+    let rest = &text[text.rfind("/run/")? + 5..];
     Some(rest[..rest.find(".md")?].to_owned())
 }
 
-fn rust_loop(root: &Path) -> Vec<String> {
+fn rust_loop(root: &Path, bash_log: &Path) -> Vec<String> {
+    // Start only once bash has claimed something, so both run concurrently.
+    let start = std::time::Instant::now();
+    while fs::metadata(bash_log).map_or(true, |m| m.len() == 0)
+        && start.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let home = root.to_path_buf();
     let ctx = Ctx {
         tree: Tree::new(root.join("tasks")),
@@ -151,13 +158,13 @@ fn bash_and_rust_never_claim_the_same_task() {
     let log = fx.root().join("claims.txt");
 
     let (bash_runs, rust_claims) = std::thread::scope(|s| {
-        let rust = s.spawn(|| rust_loop(fx.root()));
+        let rust = s.spawn(|| rust_loop(fx.root(), &log));
         let runs = bash_loop(&fx, &log);
         (runs, rust.join().expect("rust loop"))
     });
 
     let bash_claims: Vec<String> = fs::read_to_string(&log)
-        .unwrap_or_default()
+        .expect("bash claim log missing: bash claimed nothing")
         .lines()
         .map(|l| claimed_name(l).expect("claimed task in tmux command"))
         .collect();
@@ -168,6 +175,14 @@ fn bash_and_rust_never_claim_the_same_task() {
         "interop_claim: bash {} claim(s) in {bash_runs} run(s), rust {} claim(s)",
         bash_claims.len(),
         rust_claims.len()
+    );
+    assert!(
+        bash_claims.len() >= 3,
+        "bash claimed too few: {bash_claims:?}"
+    );
+    assert!(
+        rust_claims.len() >= 3,
+        "rust claimed too few: {rust_claims:?}"
     );
     assert_eq!(all.len(), union.len(), "a task was claimed twice: {all:?}");
     assert_eq!(union, names, "claims and tasks differ");
