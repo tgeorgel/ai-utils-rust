@@ -13,7 +13,7 @@ use crate::project::{
 use crate::taskfile::{field, field_file, project_from_task, task_slug_from_name};
 use crate::tree::Tree;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -354,4 +354,259 @@ pub fn active_task_keys(tree: &Tree, exclude: Option<&Path>) -> Vec<String> {
         }
     }
     keys
+}
+
+/// `${1%/}`: one trailing `/` dropped.
+fn strip_slash(b: &[u8]) -> &[u8] {
+    b.strip_suffix(b"/").unwrap_or(b)
+}
+
+/// awk's records: split on `\n`, a final `\n` ending the last record rather
+/// than starting an empty one. Empty input has no record.
+fn records(input: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let body = input.strip_suffix(b"\n").unwrap_or(input);
+    let none = input.is_empty();
+    body.split(|&b| b == b'\n').filter(move |_| !none)
+}
+
+/// awk's `split(s, A, "\034")`: empty fields kept, no field for `""`.
+fn awk_split(s: &[u8]) -> Vec<&[u8]> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    s.split(|&b| b == 0x1c).collect()
+}
+
+/// `realpath -m` (GNU): `p` made canonical with every symlink of its
+/// existing prefix resolved, a missing or non-directory component kept as
+/// written, `.`, `..` (on the resolved path), `//` and a trailing `/`
+/// normalised. A symlink loop is an error, and an error is an empty path, as
+/// `$(realpath -m ...)` is; so is `""`. A relative `p` would be resolved
+/// against the process working directory, which `core` never reads: it is
+/// returned unchanged.
+pub fn realpath_m(p: &Path) -> PathBuf {
+    let b = p.as_os_str().as_bytes();
+    if b.is_empty() {
+        return PathBuf::new();
+    }
+    if b[0] != b'/' {
+        return p.to_path_buf();
+    }
+    let parts = |s: &[u8]| -> std::collections::VecDeque<Vec<u8>> {
+        s.split(|&c| c == b'/')
+            .filter(|c| !c.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let mut rest = parts(b);
+    let mut out: Vec<u8> = b"/".to_vec();
+    // A resolution is deterministic in (symlink reached, components left):
+    // reaching the same pair twice is a loop.
+    let mut seen = std::collections::HashSet::new();
+    let pop = |out: &mut Vec<u8>| {
+        let i = out.iter().rposition(|&c| c == b'/').unwrap_or(0);
+        out.truncate(i.max(1));
+    };
+    while let Some(c) = rest.pop_front() {
+        match c.as_slice() {
+            b"." => continue,
+            b".." => {
+                pop(&mut out);
+                continue;
+            }
+            _ => {}
+        }
+        if out.len() > 1 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&c);
+        let Ok(target) = std::fs::read_link(std::ffi::OsStr::from_bytes(&out)) else {
+            continue;
+        };
+        if !seen.insert((out.clone(), rest.clone())) {
+            return PathBuf::new();
+        }
+        let t = target.as_os_str().as_bytes();
+        let mut next = parts(t);
+        next.extend(rest);
+        rest = next;
+        if t.starts_with(b"/") {
+            out = b"/".to_vec();
+        } else {
+            pop(&mut out);
+        }
+    }
+    PathBuf::from(OsString::from_vec(out))
+}
+
+/// awk `find(s, i)` of `rewrite_workdir_paths`: the first position where
+/// `from` occurs in `s` as a whole path (the byte before not in
+/// `[A-Za-z0-9._/~$-]`, the byte after not in `[A-Za-z0-9._-]`, and not
+/// followed by `/.ai-worktrees/`). The first byte of `s` has no byte
+/// before. An empty `from` never matches (`index(s, "")` is 0).
+fn whole_path_at(s: &[u8], from: &[u8], guard: &[u8]) -> Option<usize> {
+    if from.is_empty() {
+        return None;
+    }
+    let word = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-');
+    let mut start = 0;
+    while let Some(p) = s[start..].windows(from.len()).position(|w| w == from) {
+        let at = start + p;
+        let end = at + from.len();
+        let before_ok = at == 0 || !(word(s[at - 1]) || matches!(s[at - 1], b'/' | b'~' | b'$'));
+        let after_ok = s.get(end).is_none_or(|&c| !word(c));
+        if before_ok && after_ok && !s[end..].starts_with(guard) {
+            return Some(at);
+        }
+        start = at + 1;
+    }
+    None
+}
+
+/// `rewrite_workdir_paths` (lib.sh l.1429): every line of `input` with the
+/// working directory, in each of its spellings, replaced by the worktree
+/// `wt`, so a task written against the main tree runs in its worktree.
+///
+/// The spellings, in order: `workdir` (one trailing `/` dropped), its
+/// `realpath_m` when that differs, and when `workdir` is under `home` the
+/// `~/`, `$HOME/` and `${HOME}/` forms. When `container` is set and `wt` is
+/// under the real working directory, `container` maps to the same place in
+/// the container; when `wt` is not, the line `## Container Path ignored:
+/// <workdir> is not the repository top` goes to `err` and no container
+/// pair is added. Matching is bash's awk: whole path components only, a
+/// path already inside `.ai-worktrees/` left alone, leftmost first and the
+/// longest on a tie, the search resuming after each replacement. Works on
+/// bytes; every output line ends with `\n`.
+///
+/// The pairs are joined with `\034` and split again, as bash's are, so the
+/// lists misalign the same way when an empty spelling comes first.
+pub fn rewrite_workdir_paths(
+    input: &[u8],
+    workdir: &Path,
+    wt: &Path,
+    container: &str,
+    home: &Path,
+    err: &mut dyn std::io::Write,
+) -> Vec<u8> {
+    let workdir = strip_slash(workdir.as_os_str().as_bytes());
+    let wt = strip_slash(wt.as_os_str().as_bytes());
+    let container = strip_slash(container.as_bytes());
+    let (mut froms, mut tos) = (Vec::<u8>::new(), Vec::<u8>::new());
+    let mut add = |from: &[u8], to: &[u8]| {
+        if !froms.is_empty() {
+            froms.push(0x1c);
+        }
+        froms.extend_from_slice(from);
+        if !tos.is_empty() {
+            tos.push(0x1c);
+        }
+        tos.extend_from_slice(to);
+    };
+
+    let real_path = realpath_m(std::ffi::OsStr::from_bytes(workdir).as_ref());
+    let mut real = real_path.as_os_str().as_bytes();
+    while let Some(r) = real.strip_suffix(b"\n") {
+        real = r;
+    }
+    add(workdir, wt);
+    if real != workdir {
+        add(real, wt);
+    }
+    let mut home_dir = home.as_os_str().as_bytes().to_vec();
+    home_dir.push(b'/');
+    if let Some(rel) = workdir.strip_prefix(home_dir.as_slice()) {
+        for prefix in [&b"~/"[..], b"$HOME/", b"${HOME}/"] {
+            add(&[prefix, rel].concat(), wt);
+        }
+    }
+    if !container.is_empty() {
+        let mut top = real.to_vec();
+        top.push(b'/');
+        match wt.strip_prefix(top.as_slice()) {
+            Some(rel) => add(container, &[container, b"/", rel].concat()),
+            None => {
+                let mut line = b"## Container Path ignored: ".to_vec();
+                line.extend_from_slice(workdir);
+                line.extend_from_slice(b" is not the repository top\n");
+                let _ = err.write_all(&line);
+            }
+        }
+    }
+
+    let (f, t) = (awk_split(&froms), awk_split(&tos));
+    let guard = format!("/{WORKTREE_DIRNAME}/");
+    let mut out = Vec::with_capacity(input.len());
+    for line in records(input) {
+        let mut s = line;
+        loop {
+            let mut best: Option<(usize, usize)> = None;
+            for (i, from) in f.iter().enumerate() {
+                let Some(p) = whole_path_at(s, from, guard.as_bytes()) else {
+                    continue;
+                };
+                let better = match best {
+                    None => true,
+                    Some((b, bp)) => p < bp || (p == bp && from.len() > f[b].len()),
+                };
+                if better {
+                    best = Some((i, p));
+                }
+            }
+            let Some((b, bp)) = best else {
+                out.extend_from_slice(s);
+                break;
+            };
+            out.extend_from_slice(&s[..bp]);
+            out.extend_from_slice(t.get(b).copied().unwrap_or_default());
+            s = &s[bp + f[b].len()..];
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+/// `[[:space:]]` in the C locale.
+fn is_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// `commit_message_from_report` (ai-task l.215): the body of the report's
+/// `## Suggested Commit Message` section (a line starting with that text),
+/// up to the next `## ` heading or a `---` rule (trailing whitespace
+/// allowed), with code-fence lines (```` ``` ```` or `~~~` after leading
+/// whitespace) and leading and trailing blank lines dropped. A repeated
+/// heading line is skipped, not a terminator. Every line ends with `\n`;
+/// no section gives nothing.
+pub fn commit_message_from_report(report: &[u8]) -> Vec<u8> {
+    let mut found = false;
+    let mut lines: Vec<&[u8]> = Vec::new();
+    for line in records(report) {
+        if line.starts_with(b"## Suggested Commit Message") {
+            found = true;
+            continue;
+        }
+        if !found {
+            continue;
+        }
+        let rule = line
+            .strip_prefix(b"---")
+            .is_some_and(|r| r.iter().all(|&c| is_space(c)));
+        if line.starts_with(b"## ") || rule {
+            break;
+        }
+        let text = &line[line.iter().take_while(|&&c| is_space(c)).count()..];
+        if text.starts_with(b"```") || text.starts_with(b"~~~") {
+            continue;
+        }
+        lines.push(line);
+    }
+    let blank = |l: &&&[u8]| l.iter().all(|&c| is_space(c));
+    let first = lines.iter().take_while(blank).count();
+    let last = lines.len() - lines[first..].iter().rev().take_while(blank).count();
+    let mut out = Vec::new();
+    for l in &lines[first..last] {
+        out.extend_from_slice(l);
+        out.push(b'\n');
+    }
+    out
 }
