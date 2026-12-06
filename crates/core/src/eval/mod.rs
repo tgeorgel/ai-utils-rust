@@ -6,11 +6,16 @@
 //! worktree triple) as arguments. The report is returned, not written: the
 //! caller puts it where bash's `emit` would (OUTPUT_FILE, else stdout).
 
+mod prompt;
 mod tests_cmd;
 
 use crate::ctx::Ctx;
+use crate::project::project_instructions;
+use crate::providers::{RunRequest, load_provider};
+use crate::taskfile::{model_from_task_file, project_from_task_file};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tests_cmd::Tests;
 
 /// `ai-eval`'s usage text, as bash prints it.
@@ -144,13 +149,9 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
     };
 
     let cfg = &ctx.cfg;
-    let timeout_min = cfg
-        .get("test_timeout_min")
-        .filter(|v| !v.is_empty())
-        .unwrap_or("20");
     let env = tests_cmd::TestEnv {
         timeout_sec: cfg.test_timeout_sec(),
-        timeout_min,
+        timeout_min: cfg.test_timeout_min_raw(),
         ai_runner: args.ai_runner,
     };
     let tests = match tests_cmd::run_tests(&task, &env, err) {
@@ -165,11 +166,132 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
             Tests::NoneRan => EvalCode::NothingToGrade,
         });
     }
-    grade(ctx, args, err)
+    grade(ctx, args, &task, err)
 }
 
-/// The grader call and verdict (bash l.296 on).
-fn grade(_ctx: &Ctx, _args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
-    let _ = writeln!(err, "ai-eval: grading is not ported yet");
-    Evaluation::silent(EvalCode::Inconclusive)
+/// `${v:-}` tests: an empty value is unset.
+fn set(v: Option<&str>) -> Option<&str> {
+    v.filter(|v| !v.is_empty())
+}
+
+const INCONCLUSIVE: &str = "## Evaluation Inconclusive\n\nThe evaluator produced no usable verdict (authentication failure or empty response). No retry burned.";
+
+/// The grader call and verdict (bash l.296–447).
+fn grade(ctx: &Ctx, args: &EvalArgs, task: &[u8], err: &mut dyn Write) -> Evaluation {
+    let cfg = &ctx.cfg;
+    // --runner → AI_RUNNER → eval_runner → default_runner.
+    let runner = set(args.runner_flag)
+        .or(set(args.ai_runner))
+        .map(str::to_owned)
+        .or_else(|| cfg.eval_runner())
+        .or_else(|| cfg.default_runner());
+    let Some(runner) = runner else {
+        let _ = writeln!(
+            err,
+            "ai-eval: no runner (pass --runner, set AI_RUNNER, or set eval_runner / default_runner in config)"
+        );
+        return Evaluation::silent(EvalCode::Inconclusive);
+    };
+    // A runner that cannot be loaded is a configuration fault: 3, never 1.
+    let provider = match load_provider(&runner, ctx.providers_dir.as_deref(), cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = writeln!(err, "{e}");
+            return Evaluation::silent(EvalCode::Inconclusive);
+        }
+    };
+
+    // --model → eval_model → the task's ## Model → default_model, aliased.
+    let raw_model = set(args.model_flag)
+        .map(str::to_owned)
+        .or_else(|| cfg.eval_model())
+        .or_else(|| Some(model_from_task_file(args.task_file)).filter(|m| !m.is_empty()))
+        .or_else(|| cfg.default_model())
+        .unwrap_or_default();
+    let model = provider.model_alias(&raw_model);
+
+    let instructions = project_instructions(
+        &ctx.tree,
+        &project_from_task_file(args.task_file),
+        &ctx.home,
+        err,
+    );
+    let result = match std::fs::read(args.result_file) {
+        Ok(r) => r,
+        Err(e) => {
+            // bash: `cat` fails inside the prompt block and `set -e` exits 1.
+            let _ = writeln!(err, "cat: {}: {e}", args.result_file.display());
+            return Evaluation::silent(EvalCode::Fail);
+        }
+    };
+    let prompt = prompt::build(task, &instructions, &result);
+
+    let (Ok(json), Ok(errf)) = (
+        tempfile::NamedTempFile::new(),
+        tempfile::NamedTempFile::new(),
+    ) else {
+        // bash: `mktemp` fails and `set -e` exits 1.
+        let _ = writeln!(err, "ai-eval: mktemp failed");
+        return Evaluation::silent(EvalCode::Fail);
+    };
+    let req = RunRequest {
+        prompt,
+        model,
+        workdir: None,
+        timeout: Duration::from_secs(cfg.eval_timeout_sec()),
+        json_out: json.path().to_path_buf(),
+        err_out: errf.path().to_path_buf(),
+    };
+    let status = provider.run(&req).unwrap_or_else(|e| {
+        let _ = writeln!(err, "ai-eval: ai_run: {e}");
+        127
+    });
+    let text = provider.json_text(json.path());
+
+    // Inconclusive is checked before anything is emitted, and never leaves a
+    // verdict line behind.
+    if provider.is_auth_failure(json.path())
+        || provider.is_auth_failure(errf.path())
+        || text.is_empty()
+    {
+        let mut report = INCONCLUSIVE.to_owned();
+        if !text.is_empty() {
+            // `printf '%s\n' "$EVAL_TEXT" | grep -v '^VERDICT:'`, inside `$(...)`.
+            let kept: String = lines(&text)
+                .filter(|l| !l.starts_with("VERDICT:"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            report.push_str("\n\nPartial evaluator output:\n```\n");
+            report.push_str(kept.trim_end_matches('\n'));
+            report.push_str("\n```");
+        }
+        report.push('\n');
+        return Evaluation {
+            code: EvalCode::Inconclusive,
+            report: Some(report),
+        };
+    }
+
+    let code = if status != 0 {
+        EvalCode::Fail
+    } else if lines(&text).any(|l| l == "VERDICT: PASS") {
+        EvalCode::Pass
+    } else if lines(&text).any(|l| l == "VERDICT: UNSATISFIABLE")
+        && lines(&text).any(|l| l.starts_with("## Unsatisfiable Criteria"))
+    {
+        // The auditable section is required in code: without it, FAIL.
+        EvalCode::Unsatisfiable
+    } else {
+        EvalCode::Fail
+    };
+    Evaluation {
+        code,
+        report: Some(format!("{text}\n")),
+    }
+}
+
+/// The lines grep sees in `printf '%s\n' "$text"`: split on `\n` only, so a
+/// `\r` stays part of its line (and `VERDICT: PASS\r` is not a match).
+fn lines(text: &str) -> std::str::Split<'_, char> {
+    text.split('\n')
 }

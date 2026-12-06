@@ -7,23 +7,11 @@
 #[macro_use]
 mod support;
 
-use ai_core::config::Config;
-use ai_core::ctx::Ctx;
 use ai_core::eval::{EvalArgs, EvalCode, WorktreeInputs, evaluate};
-use ai_core::tree::Tree;
 use pretty_assertions::assert_eq;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use support::eval::{Case, Inv, Outcome, ctx, read_report, run_bash, run_rust, setup};
 use support::launcher::Fixture;
-
-const RESULT: &str = "## Summary\ndone\n";
-
-#[derive(Debug, PartialEq, Eq)]
-struct Outcome {
-    code: i32,
-    /// OUTPUT_FILE's content, masked; `None` when it was never written.
-    report: Option<String>,
-    stderr: String,
-}
 
 struct Twin {
     bash_fx: Fixture,
@@ -62,90 +50,19 @@ impl Twin {
     }
 }
 
-fn setup(config: &str, task: &str) -> (Fixture, String, PathBuf, PathBuf, PathBuf) {
-    let fx = Fixture::new();
-    let cfg = fx.config(config);
-    let body = task.replace("@ROOT@", &fx.root().to_string_lossy());
-    let task = fx.task("t", &body, 1_000);
-    let result = fx.root().join("result.md");
-    std::fs::write(&result, RESULT).unwrap();
-    let out = fx.root().join("out.md");
-    (fx, cfg, task, result, out)
-}
-
-fn read_report(out: &Path, root: &Path) -> Option<String> {
-    std::fs::read_to_string(out)
-        .ok()
-        .map(|s| support::mask(&s, root))
-}
-
-fn run_bash(config: &str, task: &str, env: &[(&str, &str)]) -> (Fixture, Outcome) {
-    let (fx, _, task, result, out) = setup(config, task);
-    let run = fx.eval(
-        &[
-            task.to_str().unwrap(),
-            result.to_str().unwrap(),
-            out.to_str().unwrap(),
-        ],
-        env,
-    );
-    let outcome = Outcome {
-        code: run.status,
-        report: read_report(&out, fx.root()),
-        stderr: support::mask(&run.stderr, fx.root()),
-    };
-    assert!(fx.calls().is_empty(), "no grader call expected");
-    (fx, outcome)
-}
-
-fn ctx(fx: &Fixture, cfg: &str) -> Ctx {
-    let home = fx.root().to_path_buf();
-    Ctx {
-        tree: Tree::new(fx.tasks()),
-        cfg: Config::parse(cfg, &home),
-        providers_dir: Some(fx.root().join("app/providers")),
-        home,
-    }
-}
-
-fn run_rust(config: &str, task: &str, worktree: Option<&WorktreeInputs>) -> (Fixture, Outcome) {
-    run_rust_as(config, task, worktree, None)
-}
-
-fn run_rust_as(
-    config: &str,
-    task: &str,
-    worktree: Option<&WorktreeInputs>,
-    ai_runner: Option<&str>,
-) -> (Fixture, Outcome) {
-    let (fx, cfg, task, result, _) = setup(config, task);
-    let args = EvalArgs {
-        task_file: &task,
-        result_file: &result,
-        runner_flag: None,
-        ai_runner,
-        model_flag: None,
-        worktree,
-    };
-    let mut err = Vec::new();
-    let ev = evaluate(&ctx(&fx, &cfg), &args, &mut err);
-    let outcome = Outcome {
-        code: i32::from(ev.code.code()),
-        report: ev.report.map(|r| support::mask(&r, fx.root())),
-        stderr: support::mask(&String::from_utf8_lossy(&err), fx.root()),
-    };
-    (fx, outcome)
-}
-
-fn twin_cfg(config: &str, task: &str) -> Twin {
-    let (bash_fx, bash) = run_bash(config, task, &[]);
-    let (rust_fx, rust) = run_rust(config, task, None);
+fn twin_case(case: &Case) -> Twin {
+    let (bash_fx, bash) = run_bash(case);
+    let (rust_fx, rust) = run_rust(case);
     Twin {
         bash_fx,
         rust_fx,
         bash,
         rust,
     }
+}
+
+fn twin_cfg(config: &str, task: &str) -> Twin {
+    twin_case(&Case::new(config, task))
 }
 
 fn twin(task: &str) -> Twin {
@@ -158,11 +75,13 @@ fn report(cmd: &str, exit: i32, output: &str) -> Option<String> {
     ))
 }
 
+/// No grader call is ever expected in this file.
 fn outcome(code: i32, report: Option<String>) -> Outcome {
     Outcome {
         code,
         report,
         stderr: String::new(),
+        calls: Vec::new(),
     }
 }
 
@@ -376,13 +295,13 @@ fn missing_task_or_result_file_is_2() {
     bashref_test!();
     for (task_name, result_name) in [("nope.md", "result.md"), ("t", "nope.md")] {
         let side = |rust: bool| {
-            let (fx, cfg, task, _, out) = setup("", "# t\n## Test Command\ntrue\n");
+            let s = setup(&Case::new("", "# t\n## Test Command\ntrue\n"));
             let task = if task_name == "t" {
-                task
+                s.task.clone()
             } else {
-                fx.root().join(task_name)
+                s.fx.root().join(task_name)
             };
-            let result = fx.root().join(result_name);
+            let result = s.fx.root().join(result_name);
             if rust {
                 let mut err = Vec::new();
                 let args = EvalArgs {
@@ -393,25 +312,27 @@ fn missing_task_or_result_file_is_2() {
                     model_flag: None,
                     worktree: None,
                 };
-                let ev = evaluate(&ctx(&fx, &cfg), &args, &mut err);
+                let ev = evaluate(&ctx(&s.fx, &s.cfg), &args, &mut err);
                 Outcome {
                     code: i32::from(ev.code.code()),
                     report: ev.report,
-                    stderr: support::mask(&String::from_utf8_lossy(&err), fx.root()),
+                    stderr: support::mask(&String::from_utf8_lossy(&err), s.fx.root()),
+                    calls: Vec::new(),
                 }
             } else {
-                let run = fx.eval(
+                let run = s.fx.eval(
                     &[
                         task.to_str().unwrap(),
                         result.to_str().unwrap(),
-                        out.to_str().unwrap(),
+                        s.out.to_str().unwrap(),
                     ],
                     &[],
                 );
                 Outcome {
                     code: run.status,
-                    report: read_report(&out, fx.root()),
-                    stderr: support::mask(&run.stderr, fx.root()),
+                    report: read_report(&s.out, s.fx.root()),
+                    stderr: support::mask(&run.stderr, s.fx.root()),
+                    calls: Vec::new(),
                 }
             }
         };
@@ -425,50 +346,53 @@ fn missing_task_or_result_file_is_2() {
 #[test]
 fn worktree_not_a_directory_is_2() {
     bashref_test!();
-    let task = "# t\n## Test Command\ntouch @ROOT@/ran\n";
     let missing = "/nonexistent/aiu-worktree";
-    let (bash_fx, bash) = run_bash(
-        "",
-        task,
-        &[("AI_WORKTREE", missing), ("AI_MAIN_WORKDIR", "/x")],
-    );
     let wt = WorktreeInputs {
         worktree: PathBuf::from(missing),
         main_workdir: PathBuf::from("/x"),
         container_path: String::new(),
     };
-    let (rust_fx, rust) = run_rust("", task, Some(&wt));
-    assert_eq!(rust, bash);
+    let case = Case {
+        inv: Inv {
+            worktree: Some(&wt),
+            ..Inv::default()
+        },
+        ..Case::new("", "# t\n## Test Command\ntouch @ROOT@/ran\n")
+    };
+    let t = twin_case(&case);
     assert_eq!(
-        bash,
+        *t.agreed(),
         Outcome {
-            code: 2,
-            report: None,
             stderr: format!(
                 "ai-eval: AI_WORKTREE={missing} is not a directory, or AI_MAIN_WORKDIR is unset\n"
             ),
+            ..outcome(2, None)
         }
     );
-    assert!(!bash_fx.root().join("ran").exists());
-    assert!(!rust_fx.root().join("ran").exists());
+    assert!(!t.exists("ran"));
 }
 
 #[test]
 fn worktree_grading_is_not_ported_yet() {
-    let task = "# t\n## Test Command\ntouch @ROOT@/ran\n";
     let dir = tempfile::tempdir().unwrap();
     let wt = WorktreeInputs {
         worktree: dir.path().to_path_buf(),
         main_workdir: PathBuf::from("/x"),
         container_path: String::new(),
     };
-    let (fx, o) = run_rust("", task, Some(&wt));
+    let case = Case {
+        inv: Inv {
+            worktree: Some(&wt),
+            ..Inv::default()
+        },
+        ..Case::new("", "# t\n## Test Command\ntouch @ROOT@/ran\n")
+    };
+    let (fx, o) = run_rust(&case);
     assert_eq!(
         o,
         Outcome {
-            code: 2,
-            report: None,
             stderr: "ai-eval: worktree grading is not ported yet (phase 1b-3)\n".into(),
+            ..outcome(2, None)
         }
     );
     assert!(!fx.root().join("ran").exists());
@@ -478,13 +402,19 @@ fn worktree_grading_is_not_ported_yet() {
 fn empty_worktree_path_is_unset() {
     bashref_test!();
     // bash tests `[ -n "$AI_WORKTREE" ]`: an empty path grades normally.
-    let task = "# t\n## Test Command\ntouch @ROOT@/ran\n";
     let empty = WorktreeInputs {
         worktree: PathBuf::new(),
         main_workdir: PathBuf::new(),
         container_path: String::new(),
     };
-    let (fx, o) = run_rust("", task, Some(&empty));
+    let case = Case {
+        inv: Inv {
+            worktree: Some(&empty),
+            ..Inv::default()
+        },
+        ..Case::new("", "# t\n## Test Command\ntouch @ROOT@/ran\n")
+    };
+    let (fx, o) = run_rust(&case);
     assert_eq!(o, outcome(0, None));
     assert!(fx.root().join("ran").exists());
 }
@@ -495,11 +425,16 @@ fn commands_see_ai_runner() {
     // ai-task runs ai-eval with `AI_RUNNER=$RUNNER`; test commands inherit it.
     let task = "# t\n## Test Command\necho \"r=${AI_RUNNER:-unset}\"; exit 1\n";
     for runner in [Some("alpha"), None] {
-        let env: Vec<(&str, &str)> = runner.map(|r| ("AI_RUNNER", r)).into_iter().collect();
-        let (_bfx, bash) = run_bash("", task, &env);
-        let (_rfx, rust) = run_rust_as("", task, None, runner);
-        assert_eq!(rust, bash);
+        let case = Case {
+            inv: Inv {
+                ai_runner: runner,
+                ..Inv::default()
+            },
+            ..Case::new("", task)
+        };
+        let t = twin_case(&case);
         let want = format!("r={}", runner.unwrap_or("unset"));
-        assert!(bash.report.as_deref().unwrap().contains(&want), "{bash:?}");
+        let o = t.agreed();
+        assert!(o.report.as_deref().unwrap().contains(&want), "{o:?}");
     }
 }

@@ -63,6 +63,7 @@ fn read_line(r: &mut impl Read) -> Option<Vec<u8>> {
     let mut byte = [0u8; 1];
     loop {
         match r.read(&mut byte) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Ok(0) | Err(_) => return (!line.is_empty()).then_some(line),
             Ok(_) if byte[0] == b'\n' => return Some(line),
             Ok(_) if byte[0] == 0 => {}
@@ -85,9 +86,11 @@ pub(crate) struct TestEnv<'a> {
 fn run_one(cmd: &[u8], env: &TestEnv, capture: &File, stdin: Stdio) -> i32 {
     let spawned = (|| {
         let mut c = Command::new("timeout");
-        if let Some(r) = env.ai_runner {
-            c.env("AI_RUNNER", r);
-        }
+        // bash: the commands see ai-eval's AI_RUNNER, or none.
+        match env.ai_runner {
+            Some(r) => c.env("AI_RUNNER", r),
+            None => c.env_remove("AI_RUNNER"),
+        };
         c.arg(env.timeout_sec.to_string())
             .arg("bash")
             .arg("-c")

@@ -161,10 +161,15 @@ impl Config {
     pub fn test_timeout_min(&self) -> u64 {
         self.number("test_timeout_min", 20)
     }
+    /// `${test_timeout_min:-20}` (ai-eval), as written: the minutes the
+    /// timeout report prints.
+    pub fn test_timeout_min_raw(&self) -> &str {
+        self.non_empty("test_timeout_min").unwrap_or("20")
+    }
     /// `min_to_sec "${test_timeout_min:-20}"` (ai-eval): fractional minutes
     /// allowed, never under one second.
     pub fn test_timeout_sec(&self) -> u64 {
-        min_to_sec(self.non_empty("test_timeout_min").unwrap_or("20"))
+        min_to_sec(self.test_timeout_min_raw())
     }
     /// `min_to_sec "${eval_timeout_min:-${task_timeout_min:-45}}"` (ai-eval),
     /// on the raw values.
