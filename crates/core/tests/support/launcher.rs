@@ -223,23 +223,7 @@ impl Fixture {
         let _ = fs::remove_file(&tmux_capture);
         let _ = fs::remove_file(&notify_log);
 
-        let system_path = std::env::var("PATH").unwrap_or_default();
-        let mut cmd = Command::new(root.join("app").join(script));
-        cmd.args(args)
-            .env_clear()
-            .env("HOME", root)
-            .env("TASKS_DIR", root.join("tasks"))
-            .env(
-                "PATH",
-                format!("{}:{system_path}", root.join("bin").display()),
-            )
-            .env("TZ", "UTC")
-            .env("AIU_FIXED_EPOCH", FIXED_EPOCH.to_string())
-            .env("TMUX_CAPTURE", &tmux_capture)
-            .env("NOTIFY_LOG", &notify_log);
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
+        let mut cmd = self.command(script, args, env);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
@@ -256,6 +240,31 @@ impl Fixture {
                 .map(|s| s.lines().map(str::to_string).collect())
                 .unwrap_or_default(),
         }
+    }
+
+    /// The command `bash` runs: `app/<script> <args>` in the fixture
+    /// environment (cleared, then `HOME`, `TASKS_DIR`, `PATH` with the stubs
+    /// first, `TZ=UTC`, the fixed epoch, the stub logs, and `env`).
+    pub fn command(&self, script: &str, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let root = self.root();
+        let system_path = std::env::var("PATH").unwrap_or_default();
+        let mut cmd = Command::new(root.join("app").join(script));
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", root)
+            .env("TASKS_DIR", root.join("tasks"))
+            .env(
+                "PATH",
+                format!("{}:{system_path}", root.join("bin").display()),
+            )
+            .env("TZ", "UTC")
+            .env("AIU_FIXED_EPOCH", FIXED_EPOCH.to_string())
+            .env("TMUX_CAPTURE", root.join("tmux.txt"))
+            .env("NOTIFY_LOG", root.join("notify.txt"));
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd
     }
 
     /// Every file under `tasks/`: relative path to bytes, timestamps masked.

@@ -70,6 +70,11 @@ impl Provider for Stub {
         read(capture).trim_end_matches('\n').to_owned()
     }
 
+    /// The capture as written.
+    fn json_text_raw(&self, capture: &Path) -> Vec<u8> {
+        std::fs::read(capture).unwrap_or_default()
+    }
+
     fn usage_table(&self, _capture: &Path) -> String {
         "## Token Usage\n".to_owned()
     }

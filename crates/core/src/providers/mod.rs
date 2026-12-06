@@ -40,6 +40,17 @@ pub trait Provider: Send + Sync {
     /// The response text; empty is normal. Trailing newlines are stripped,
     /// as bash's `$(ai_json_text …)` strips them.
     fn json_text(&self, capture: &Path) -> String;
+    /// `ai_json_text` printed as it is, not inside `$(...)`: the bytes bash
+    /// appends to the report of an auth failure. The default is the text
+    /// plus one newline, nothing when the text is empty.
+    fn json_text_raw(&self, capture: &Path) -> Vec<u8> {
+        let text = self.json_text(capture);
+        if text.is_empty() {
+            Vec::new()
+        } else {
+            format!("{text}\n").into_bytes()
+        }
+    }
     /// A `## Token Usage` fragment.
     fn usage_table(&self, capture: &Path) -> String;
     fn is_auth_failure(&self, capture: &Path) -> bool;

@@ -106,6 +106,13 @@ pub(crate) fn read_lossy(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// `run_state_path`: `run/<task>.state`.
+pub fn run_state_path(tree: &Tree, task_name: &str) -> PathBuf {
+    let mut p = tree.run().into_os_string();
+    p.push(format!("/{task_name}.state"));
+    PathBuf::from(p)
+}
+
 /// `write_run_state`: `run/<task>.state`, which says which runner owns an
 /// in-flight task. Errors are ignored, like bash's `2>/dev/null || true`.
 pub fn write_run_state(
@@ -115,13 +122,11 @@ pub fn write_run_state(
     session: &str,
     now: NaiveDateTime,
 ) {
-    let mut p = tree.run().into_os_string();
-    p.push(format!("/{task_name}.state"));
     let body = format!(
         "task={task_name}\nrunner={runner}\nsession={session}\nstarted={}\n",
         now.format("%Y-%m-%d %H:%M:%S")
     );
-    let _ = fs::write(PathBuf::from(p), body);
+    let _ = fs::write(run_state_path(tree, task_name), body);
 }
 
 /// The claim's move (`mv "$f" "$dest"`): a rename, so the file keeps its

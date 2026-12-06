@@ -122,6 +122,12 @@ impl Provider for ShellProvider {
             .unwrap_or_default()
     }
 
+    fn json_text_raw(&self, capture: &Path) -> Vec<u8> {
+        self.output("ai_json_text", &[capture.as_os_str()])
+            .map(|o| o.stdout)
+            .unwrap_or_default()
+    }
+
     fn usage_table(&self, capture: &Path) -> String {
         let Ok(out) = tempfile::NamedTempFile::new() else {
             return String::new();

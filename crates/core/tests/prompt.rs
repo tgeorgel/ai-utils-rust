@@ -130,7 +130,7 @@ fn env(task: &str, project_extra: &str) -> Env {
 
 fn work(e: &Env, project: &str, provider: &dyn Provider) -> (String, Option<PathBuf>, String) {
     let mut err = Vec::new();
-    let (p, wd) = work_prompt(&e.ctx, &e.task, project, provider, &mut err);
+    let (p, wd) = work_prompt(&e.ctx, &e.task, project, provider, &mut err).unwrap();
     (p, wd, String::from_utf8(err).unwrap())
 }
 
@@ -287,14 +287,10 @@ impl Provider for Usage {
 
 fn body(p: &dyn Provider, json: &[u8], err: &[u8]) -> String {
     let tmp = tempfile::tempdir().unwrap();
-    let (j, e, u) = (
-        tmp.path().join("json"),
-        tmp.path().join("err"),
-        tmp.path().join("usage"),
-    );
+    let (j, e) = (tmp.path().join("json"), tmp.path().join("err"));
     std::fs::write(&j, json).unwrap();
     std::fs::write(&e, err).unwrap();
-    String::from_utf8(report_body(p, &j, &e, &u)).unwrap()
+    String::from_utf8(report_body(p, &j, &e)).unwrap()
 }
 
 #[test]

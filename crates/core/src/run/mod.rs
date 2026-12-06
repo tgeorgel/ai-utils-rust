@@ -1,0 +1,545 @@
+//! One task run (`ai-task --run FILE`, l.518 onwards).
+
+pub mod log;
+
+use crate::ctx::Ctx;
+use crate::locks::{LockError, lock_exclusive};
+use crate::notify::Notifier;
+use crate::picker::{providers_dir, resolve_runner, session_name};
+use crate::project::{Isolation, canonical_project, project_isolation};
+use crate::prompt::{report_body, report_footer, report_header, work_prompt};
+use crate::providers::{Provider, RunRequest, load_provider};
+use crate::queue::task_name;
+use crate::sweep::{claim_move, write_run_state};
+use crate::taskedit::{append, strip_awaiting_eval_section};
+use crate::taskfile::{awaiting_eval_from_task, model_from_task, project_from_task};
+use crate::tree::Tree;
+use chrono::NaiveDateTime;
+use log::entry;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// Starts `ai-propose` for a task grading just sent to `review/`.
+pub trait ProposalLauncher {
+    fn launch(&self, task_name: &str);
+}
+
+/// One `ai-task --run FILE [--runner NAME]`.
+#[derive(Debug, Clone, Copy)]
+pub struct RunArgs<'a> {
+    /// The task file, absolute.
+    pub task_file: &'a Path,
+    /// `--runner NAME`; empty means absent.
+    pub runner_flag: Option<&'a str>,
+}
+
+/// What the run talks to besides the tree.
+pub struct RunDeps<'a> {
+    pub notifier: &'a dyn Notifier,
+    pub proposals: &'a dyn ProposalLauncher,
+    /// Local time; read at every bash `date` call.
+    pub now: &'a dyn Fn() -> NaiveDateTime,
+    /// The project lock wait; `None` is `project_lock_wait_min` minutes.
+    pub project_lock_wait: Option<Duration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunOutcome {
+    Completed { grade_only: bool, agent_status: i32 },
+    Requeued { retry: u32 },
+    Deferred(Deferral),
+    NeedsReview(Review),
+    NotFound,
+    NoRunner,
+    ProviderLoad(String),
+    Aborted { message: String },
+}
+
+/// A requeue that burns no retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deferral {
+    ProjectBusy,
+    AuthFailure,
+    /// The agent call ended non-zero with no response text (124: timeout).
+    Interrupted {
+        status: i32,
+    },
+    GraderAuth,
+    TestTimeout,
+}
+
+/// Why a task went to `review/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Review {
+    /// The isolation gate refused it; the reason as logged.
+    IsolationRefused(String),
+    Unsatisfiable,
+    RetriesSpent,
+}
+
+/// The process exit status of a run.
+pub fn exit_code(o: &RunOutcome) -> u8 {
+    match o {
+        RunOutcome::Completed { .. } | RunOutcome::Requeued { .. } | RunOutcome::Deferred(_) => 0,
+        _ => 1,
+    }
+}
+
+/// Removes `run/<task>.state` when dropped: bash's `trap 'rm -f
+/// "$STATE_FILE"' EXIT`.
+#[derive(Debug)]
+pub struct StateGuard {
+    path: PathBuf,
+}
+
+impl StateGuard {
+    pub fn new(tree: &Tree, task_name: &str) -> StateGuard {
+        StateGuard {
+            path: crate::sweep::run_state_path(tree, task_name),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// `ai-task: <message>` on `err`, and the outcome: bash's `set -e` stops
+/// here, with the failing tool's own message.
+fn abort(err: &mut dyn Write, message: String) -> RunOutcome {
+    let _ = writeln!(err, "ai-task: {message}");
+    RunOutcome::Aborted { message }
+}
+
+/// An io error without Rust's ` (os error N)` suffix, like a tool prints it.
+fn io_text(e: &io::Error) -> String {
+    let s = e.to_string();
+    match s.rfind(" (os error ") {
+        Some(i) => s[..i].to_owned(),
+        None => s,
+    }
+}
+
+/// `abort` for a failed operation on `path`.
+fn abort_io(err: &mut dyn Write, path: &Path, e: &io::Error) -> RunOutcome {
+    abort(err, format!("{}: {}", path.display(), io_text(e)))
+}
+
+/// `realpath -m`: the path resolved as far as it exists.
+fn realpath_m(p: &Path) -> PathBuf {
+    if let Ok(r) = std::fs::canonicalize(p) {
+        return r;
+    }
+    match (p.parent(), p.file_name()) {
+        (Some(dir), Some(name)) => realpath_m(dir).join(name),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// `touch`: created when missing, its mtime set to now.
+fn touch(path: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .set_modified(SystemTime::now())
+}
+
+/// Runs one task.
+pub fn run(
+    ctx: &Ctx,
+    args: &RunArgs,
+    deps: &RunDeps,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> RunOutcome {
+    let task_file = args.task_file;
+    if !task_file.is_file() {
+        let _ = writeln!(err, "Task file not found: {}", task_file.display());
+        return RunOutcome::NotFound;
+    }
+    let task_name = task_name(task_file);
+    let timestamp = (deps.now)().format("%Y-%m-%d_%H-%M").to_string();
+
+    let Some(runner) = resolve_runner(ctx, args.runner_flag, Some(task_file)) else {
+        let _ = writeln!(
+            err,
+            "No runner: task has no ## Runner section and config sets no default_runner."
+        );
+        return RunOutcome::NoRunner;
+    };
+    let provider = match load_provider(&runner, Some(&providers_dir(ctx)), &ctx.cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = writeln!(err, "{e}");
+            return RunOutcome::ProviderLoad(e.to_string());
+        }
+    };
+
+    let tree = &ctx.tree;
+    for dir in [
+        tree.done(),
+        tree.review(),
+        tree.inbox(),
+        tree.run(),
+        tree.locks(),
+    ] {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return abort_io(err, &dir, &e);
+        }
+    }
+
+    // Whatever happens below, the in-flight marker does not outlive the run.
+    let _state = StateGuard::new(tree, &task_name);
+    write_run_state(
+        tree,
+        &task_name,
+        &runner,
+        &session_name(&runner, &task_name),
+        (deps.now)(),
+    );
+
+    let result_file = tree.done().join(format!("{timestamp}_{task_name}.md"));
+    let r = Run {
+        ctx,
+        deps,
+        task_file,
+        task_name,
+        runner,
+        result_file,
+        provider,
+    };
+    match r.go(out, err) {
+        Ok(o) | Err(o) => o,
+    }
+}
+
+/// The run once its runner is known.
+struct Run<'a> {
+    ctx: &'a Ctx,
+    deps: &'a RunDeps<'a>,
+    task_file: &'a Path,
+    task_name: String,
+    runner: String,
+    result_file: PathBuf,
+    provider: Box<dyn Provider>,
+}
+
+/// A step's result: `Err` ends the run with that outcome.
+type Step<T> = Result<T, RunOutcome>;
+
+impl Run<'_> {
+    fn now(&self) -> String {
+        (self.deps.now)().format("%Y-%m-%d %H:%M").to_string()
+    }
+
+    /// `>> "$file"`.
+    fn append(&self, path: &Path, bytes: &[u8], err: &mut dyn Write) -> Step<()> {
+        append(path, bytes).map_err(|e| abort_io(err, path, &e))
+    }
+
+    /// A `DONE.md` block.
+    fn log(&self, status: &str, result: Option<&Path>, err: &mut dyn Write) -> Step<()> {
+        let e = entry(
+            (self.deps.now)(),
+            &self.task_name,
+            &self.runner,
+            None,
+            None,
+            status,
+            result,
+        );
+        self.append(&self.ctx.tree.done_log(), e.as_bytes(), err)
+    }
+
+    /// `requeue_task`: back to `inbox/`. A task already gone, or already
+    /// there (a direct `--run` on an inbox file), is left alone.
+    fn requeue(&self, err: &mut dyn Write) -> Step<()> {
+        let inbox = self.ctx.tree.inbox();
+        if let Err(e) = std::fs::create_dir_all(&inbox) {
+            return Err(abort_io(err, &inbox, &e));
+        }
+        if !self.task_file.exists() {
+            return Ok(());
+        }
+        let dest = inbox.join(format!("{}.md", self.task_name));
+        if std::fs::canonicalize(self.task_file).ok() == Some(realpath_m(&dest)) {
+            return Ok(());
+        }
+        claim_move(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))
+    }
+
+    fn go(&self, out: &mut dyn Write, err: &mut dyn Write) -> Step<RunOutcome> {
+        let tree = &self.ctx.tree;
+        // bash reads the task with awk here; an unreadable file stops it.
+        let content = std::fs::read(self.task_file)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|e| abort_io(err, self.task_file, &e))?;
+        let project = project_from_task(&content);
+
+        // The project lock: one per repository, shared across runners, held
+        // until the run returns.
+        let mut lock_name = String::new();
+        let _lock = if project.is_empty() {
+            None
+        } else {
+            lock_name = canonical_project(tree, &project).unwrap_or_default();
+            if lock_name != project {
+                let _ = writeln!(
+                    out,
+                    "ai-task: project '{project}' locks as '{lock_name}' (declared alias of the same repository)"
+                );
+            }
+            let wait = self.deps.project_lock_wait.unwrap_or_else(|| {
+                Duration::from_secs(self.ctx.cfg.project_lock_wait_min().saturating_mul(60))
+            });
+            let path = tree.project_lock(&lock_name);
+            match lock_exclusive(&path, wait) {
+                Ok(g) => Some(g),
+                Err(LockError::Timeout) => {
+                    self.log(
+                        &format!(
+                            "DEFERRED (project '{project}' busy — lock wait timed out, not counted as retry)"
+                        ),
+                        None,
+                        err,
+                    )?;
+                    self.requeue(err)?;
+                    return Ok(RunOutcome::Deferred(Deferral::ProjectBusy));
+                }
+                Err(LockError::Io(e)) => return Err(abort_io(err, &path, &e)),
+            }
+        };
+
+        // The isolation gate, on the canonical project.
+        if !project.is_empty() {
+            let reason = match project_isolation(tree, &lock_name) {
+                Ok(Isolation::Shared) => None,
+                Ok(Isolation::Worktree) => Some(WORKTREE_NOT_PORTED.to_owned()),
+                Err(_) => Some(format!(
+                    "unrecognised ## Isolation in project '{lock_name}'"
+                )),
+            };
+            if let Some(reason) = reason {
+                return self.isolation_refuse(&reason, &lock_name, err);
+            }
+        }
+
+        let mut model_raw = model_from_task(&content);
+        if model_raw.is_empty() {
+            model_raw = self.ctx.cfg.default_model().unwrap_or_default();
+        }
+        let model = self.provider.model_alias(&model_raw);
+
+        // Grade-only resume: a report waiting for its verdict is graded, not
+        // run again. A pointer to a missing report is dropped.
+        let awaiting = awaiting_eval_from_task(&content);
+        if !awaiting.is_empty() {
+            let base = Path::new(&awaiting).file_name().unwrap_or_default();
+            let path = tree.done().join(base);
+            let grade_only = path.is_file();
+            if grade_only {
+                let _ = writeln!(
+                    out,
+                    "Grade-only resume: report already exists, skipping execution ({})",
+                    path.display()
+                );
+                let note = format!(
+                    "\n---\n\n**Re-graded:** {} — execution was not repeated (grading had been deferred).\n",
+                    self.now()
+                );
+                self.append(&path, note.as_bytes(), err)?;
+            } else {
+                let _ = writeln!(
+                    err,
+                    "## Awaiting-Eval named '{awaiting}' but {} is gone — running the task normally.",
+                    path.display()
+                );
+            }
+            strip_awaiting_eval_section(self.task_file)
+                .map_err(|e| abort_io(err, self.task_file, &e))?;
+            if grade_only {
+                return Ok(RunOutcome::Completed {
+                    grade_only: true,
+                    agent_status: 0,
+                });
+            }
+        }
+
+        let agent_status = self.work(&project, &model, err)?;
+        Ok(RunOutcome::Completed {
+            grade_only: false,
+            agent_status,
+        })
+    }
+
+    /// `isolation_refuse`: logged, moved to `review/`, no retry burned.
+    fn isolation_refuse(
+        &self,
+        reason: &str,
+        project: &str,
+        err: &mut dyn Write,
+    ) -> Step<RunOutcome> {
+        self.log(
+            &format!("NEEDS REVIEW (worktree isolation: {reason} — no retry burned)"),
+            None,
+            err,
+        )?;
+        let dest = self
+            .ctx
+            .tree
+            .review()
+            .join(format!("{}.md", self.task_name));
+        claim_move(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))?;
+        self.deps.notifier.critical(
+            &format!("ai-task [{}]: Worktree Misconfigured", self.runner),
+            &format!(
+                "{} not run: {reason}. Fix projects/{project}.md, then ai-task --unblock.",
+                self.task_name
+            ),
+        );
+        Ok(RunOutcome::NeedsReview(Review::IsolationRefused(
+            reason.to_owned(),
+        )))
+    }
+
+    /// The work phase: the report header, the agent call, the auth breaker,
+    /// the interrupted check, then the report body and footer. Returns the
+    /// agent's exit status; a deferral ends the run.
+    fn work(&self, project: &str, model: &str, err: &mut dyn Write) -> Step<i32> {
+        let header = report_header(&self.task_name, &self.runner, &self.now());
+        std::fs::write(&self.result_file, header)
+            .map_err(|e| abort_io(err, &self.result_file, &e))?;
+
+        let (prompt, workdir) = work_prompt(
+            self.ctx,
+            self.task_file,
+            project,
+            self.provider.as_ref(),
+            err,
+        )
+        .map_err(|e| {
+            abort(
+                err,
+                format!("cat: {}: {}", self.task_file.display(), io_text(&e)),
+            )
+        })?;
+
+        let json = temp_file(err)?;
+        let errf = temp_file(err)?;
+        let req = RunRequest {
+            prompt,
+            model: model.to_owned(),
+            workdir,
+            timeout: Duration::from_secs(self.ctx.cfg.task_timeout_min().saturating_mul(60)),
+            json_out: json.path().to_path_buf(),
+            err_out: errf.path().to_path_buf(),
+        };
+        let status = match self.provider.run(&req) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = writeln!(err, "ai-task: {}: {}", self.provider.name(), io_text(&e));
+                127
+            }
+        };
+        let (json, errf) = (json.path(), errf.path());
+        let p = self.provider.as_ref();
+
+        if p.is_auth_failure(json) || p.is_auth_failure(errf) {
+            let mut block =
+                b"Deferred: authentication failure (no work performed, retry not counted).\n"
+                    .to_vec();
+            block.extend(p.json_text_raw(json));
+            block.extend(
+                format!(
+                    "\n---\n\n**Deferred:** {} — requeued to inbox pending re-authentication.\n",
+                    self.now()
+                )
+                .into_bytes(),
+            );
+            self.append(&self.result_file, &block, err)?;
+            self.log(
+                "DEFERRED (auth failure — not counted as retry)",
+                Some(&self.result_file),
+                err,
+            )?;
+            if let Some(marker) = self.ctx.tree.cooldown_path(&self.runner) {
+                touch(&marker).map_err(|e| abort_io(err, &marker, &e))?;
+            }
+            self.requeue(err)?;
+            self.deps.notifier.critical(
+                &format!("ai-task [{}]: Auth Failure", self.runner),
+                &format!(
+                    "{} deferred — re-authenticate this runner. Its queue is paused for the cooldown.",
+                    self.task_name
+                ),
+            );
+            return Err(RunOutcome::Deferred(Deferral::AuthFailure));
+        }
+
+        if let Some(marker) = self.ctx.tree.cooldown_path(&self.runner) {
+            match std::fs::remove_file(&marker) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(abort_io(err, &marker, &e));
+                }
+                _ => {}
+            }
+        }
+
+        if status != 0 && p.json_text(json).is_empty() {
+            let reason = if status == 124 {
+                format!("timed out after {}m", self.ctx.cfg.task_timeout_min())
+            } else {
+                format!("interrupted (exit code {status})")
+            };
+            let mut block =
+                format!("Deferred: run {reason}, no output — retry not counted.\n\n").into_bytes();
+            let captured = std::fs::read(errf).unwrap_or_default();
+            if !captured.is_empty() {
+                block.extend_from_slice(b"_stderr:_\n```\n");
+                block.extend(captured);
+                block.extend_from_slice(b"```\n\n");
+            }
+            block.extend(
+                format!(
+                    "---\n\n**Deferred:** {} — requeued to inbox (killed/interrupted run).\n",
+                    self.now()
+                )
+                .into_bytes(),
+            );
+            self.append(&self.result_file, &block, err)?;
+            self.log(
+                &format!("DEFERRED (run {reason} — not counted as retry)"),
+                Some(&self.result_file),
+                err,
+            )?;
+            self.requeue(err)?;
+            self.deps.notifier.critical(
+                &format!("ai-task [{}]: Task Interrupted", self.runner),
+                &format!("{} {reason} — requeued, no retry burned.", self.task_name),
+            );
+            return Err(RunOutcome::Deferred(Deferral::Interrupted { status }));
+        }
+
+        let body = report_body(p, json, errf);
+        self.append(&self.result_file, &body, err)?;
+        let footer = report_footer(&self.now());
+        self.append(&self.result_file, footer.as_bytes(), err)?;
+        Ok(status)
+    }
+}
+
+/// `mktemp`.
+fn temp_file(err: &mut dyn Write) -> Step<tempfile::NamedTempFile> {
+    tempfile::NamedTempFile::new().map_err(|e| abort(err, format!("mktemp: {}", io_text(&e))))
+}
+
+/// The refusal reason for a worktree project until isolation is ported.
+const WORKTREE_NOT_PORTED: &str = "worktree isolation is not ported yet (phase 1b-3)";

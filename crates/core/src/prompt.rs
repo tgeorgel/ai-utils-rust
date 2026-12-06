@@ -51,11 +51,16 @@ fn strip(s: &str) -> &str {
 }
 
 /// `$(cat "$file")`: NUL bytes dropped, trailing newlines removed, decoded
-/// lossily. A file that cannot be read reads as empty.
-fn cat(file: &Path) -> String {
-    let mut bytes = std::fs::read(file).unwrap_or_default();
+/// lossily.
+fn cat_checked(file: &Path) -> std::io::Result<String> {
+    let mut bytes = std::fs::read(file)?;
     bytes.retain(|&b| b != 0);
-    strip(&String::from_utf8_lossy(&bytes)).to_owned()
+    Ok(strip(&String::from_utf8_lossy(&bytes)).to_owned())
+}
+
+/// [`cat_checked`], a file that cannot be read reading as empty.
+fn cat(file: &Path) -> String {
+    cat_checked(file).unwrap_or_default()
 }
 
 /// The work prompt of a shared project (bash `PREAMBLE` + blank line +
@@ -66,13 +71,17 @@ fn cat(file: &Path) -> String {
 /// is used when it is a directory. Project instructions and the provider's
 /// extra follow, each after a blank line, when not empty. Warnings from
 /// `project_instructions` go to `err`.
+///
+/// A task file that cannot be read is an error, returned before the project
+/// instructions are read: bash's `TASK_TEXT=$(cat …)` stops the run there
+/// (`set -e`).
 pub fn work_prompt(
     ctx: &Ctx,
     task_file: &Path,
     project: &str,
     provider: &dyn Provider,
     err: &mut dyn Write,
-) -> (String, Option<PathBuf>) {
+) -> std::io::Result<(String, Option<PathBuf>)> {
     let mut preamble = PREAMBLE.to_owned();
     let mut workdir = None;
     if !project.is_empty() {
@@ -86,7 +95,7 @@ pub fn work_prompt(
                 .filter(|wd| wd.is_dir());
         }
     }
-    let task_text = cat(task_file);
+    let task_text = cat_checked(task_file)?;
     let instructions = project_instructions(&ctx.tree, project, &ctx.home, err);
     for block in [
         strip(&instructions),
@@ -97,7 +106,7 @@ pub fn work_prompt(
             preamble.push_str(block);
         }
     }
-    (format!("{preamble}\n\n{task_text}"), workdir)
+    Ok((format!("{preamble}\n\n{task_text}"), workdir))
 }
 
 /// The strategy prompt after failed evaluation number `attempt`, with the
@@ -127,12 +136,11 @@ pub fn report_footer(finished: &str) -> String {
 /// - The body is the response text plus a newline. When the text is empty
 ///   and either capture is not, it is a WARNING block quoting both captures
 ///   raw instead.
-/// - The provider's usage table is written to `usage` (bash's `USAGE_TMP`)
-///   and inserted, followed by a blank line, before every line starting
-///   with `## Suggested Commit Message`, each of its lines newline-ended
-///   (awk). With no such line, the body, a blank line and the table follow
+/// - The provider's usage table is inserted, followed by a blank line,
+///   before every line starting with `## Suggested Commit Message`, each of
+///   its lines newline-ended (awk). With no such line, the body, a blank line and the table follow
 ///   each other as they are (`cat`).
-pub fn report_body(provider: &dyn Provider, json: &Path, err: &Path, usage: &Path) -> Vec<u8> {
+pub fn report_body(provider: &dyn Provider, json: &Path, err: &Path) -> Vec<u8> {
     let text = provider.json_text(json);
     let text = strip(&text);
     let read = |p: &Path| std::fs::read(p).unwrap_or_default();
@@ -149,11 +157,7 @@ pub fn report_body(provider: &dyn Provider, json: &Path, err: &Path, usage: &Pat
         body.push(b'\n');
     }
 
-    let table = provider.usage_table(json);
-    // bash writes the table to USAGE_TMP; a failure there only loses the
-    // file, never the report.
-    let _ = std::fs::write(usage, &table);
-    let table = table.into_bytes();
+    let table = provider.usage_table(json).into_bytes();
 
     let lines = || {
         let trimmed = body.strip_suffix(b"\n").unwrap_or(&body);

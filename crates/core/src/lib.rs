@@ -12,6 +12,7 @@ pub mod project;
 pub mod prompt;
 pub mod providers;
 pub mod queue;
+pub mod run;
 pub mod sweep;
 pub mod taskedit;
 pub mod taskfile;

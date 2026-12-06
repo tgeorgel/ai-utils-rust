@@ -134,7 +134,8 @@ fn run(c: &Case) -> Sides {
     let provider = load_provider(RUNNER, ctx.providers_dir.as_deref(), &ctx.cfg).unwrap();
     let project = project_from_task_file(&rtask);
     let mut err = Vec::new();
-    let (prompt, workdir) = work_prompt(&ctx, &rtask, &project, provider.as_ref(), &mut err);
+    let (prompt, workdir) =
+        work_prompt(&ctx, &rtask, &project, provider.as_ref(), &mut err).unwrap();
     let model = provider.model_alias(&model_from_task_file(&rtask));
     let (json, errf) = (rx.root().join("json.tmp"), rx.root().join("err.tmp"));
     let req = RunRequest {
@@ -163,12 +164,7 @@ fn run(c: &Case) -> Sides {
     // What the stub recorded is the prompt handed over, unchanged.
     assert_eq!(calls(&rx), std::slice::from_ref(&rust_call));
     let mut result = report_header("t", RUNNER, NOW).into_bytes();
-    result.extend(report_body(
-        provider.as_ref(),
-        &json,
-        &errf,
-        &rx.root().join("usage.tmp"),
-    ));
+    result.extend(report_body(provider.as_ref(), &json, &errf));
     result.extend(report_footer(NOW).into_bytes());
     Sides {
         bash_calls,
