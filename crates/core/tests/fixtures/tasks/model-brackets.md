@@ -1,0 +1,2 @@
+## Model
+claude-opus-5 [1m]
