@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::{EvalCode, Evaluation};
@@ -81,13 +82,35 @@ pub(crate) struct TestEnv<'a> {
     pub ai_runner: Option<&'a str>,
     /// The variables `ai-eval` inherited from its caller.
     pub env: &'a [(String, String)],
+    /// The worktree each command starts from (`( cd "$WORKTREE" && … )`),
+    /// or none: `ai-eval`'s own directory.
+    pub cwd: Option<&'a Path>,
 }
 
-/// `timeout <sec> bash -c <cmd> >> capture 2>&1`: the exit status, or
-/// `128 + signal` when killed by one. No working directory is set.
+/// `timeout <sec> bash -c <cmd> >> capture 2>&1`, from `env.cwd` when
+/// set: the exit status, or `128 + signal` when killed by one.
 fn run_one(cmd: &[u8], env: &TestEnv, capture: &File, stdin: Stdio) -> i32 {
+    if let Some(dir) = env.cwd
+        && !dir.is_dir()
+    {
+        // `cd` fails inside the subshell: status 1, its message captured.
+        let _ = writeln!(
+            &*capture,
+            "ai-eval: cd: {}: No such file or directory",
+            dir.display()
+        );
+        return 1;
+    }
     let spawned = (|| {
         let mut c = Command::new("timeout");
+        if let Some(dir) = env.cwd {
+            // `cd` exports the logical directory as `PWD`, which the
+            // command's `pwd` then prints.
+            c.current_dir(dir);
+            if let Some(pwd) = logical_pwd(dir) {
+                c.env("PWD", pwd);
+            }
+        }
         // bash: the commands see ai-eval's AI_RUNNER, or none.
         match env.ai_runner {
             Some(r) => c.env("AI_RUNNER", r),
@@ -111,6 +134,26 @@ fn run_one(cmd: &[u8], env: &TestEnv, capture: &File, stdin: Stdio) -> i32 {
             127
         }
     }
+}
+
+/// The `PWD` bash's `cd <dir>` sets for an absolute `dir`: `.` and empty
+/// components dropped, `..` removing the one before it. `None` for a
+/// relative `dir`, whose `PWD` depends on a directory `core` never reads.
+fn logical_pwd(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::from("/");
+    for c in dir.components() {
+        match c {
+            Component::Normal(n) => out.push(n),
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    Some(out)
 }
 
 /// `$(cat "$TEST_TMP")`: NULs dropped, trailing newlines stripped.
@@ -271,6 +314,15 @@ mod tests {
         assert_eq!(read_line(&mut r).unwrap(), b"");
         assert_eq!(read_line(&mut r).unwrap(), b"last");
         assert_eq!(read_line(&mut r), None);
+    }
+
+    #[test]
+    fn logical_pwd_is_cds() {
+        let p = |s: &str| logical_pwd(Path::new(s)).map(|p| p.display().to_string());
+        assert_eq!(p("/a/b/"), Some("/a/b".into()));
+        assert_eq!(p("/a//./b/../c"), Some("/a/c".into()));
+        assert_eq!(p("/.."), Some("/".into()));
+        assert_eq!(p("rel/x"), None);
     }
 
     #[test]

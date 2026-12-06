@@ -123,6 +123,31 @@ pub fn ctx(fx: &Fixture, cfg: &str) -> Ctx {
 
 /// Bash `ai-eval` on `s`, with the invocation's flags and environment.
 pub fn bash_on(s: &Setup, inv: &Inv) -> Outcome {
+    bash_on_env(s, inv, &[])
+}
+
+/// The variables bash's `ai-eval` sees for `inv`'s worktree: what
+/// `ai-task`'s `export` would give it (`AI_CONTAINER_PATH` only when set).
+pub fn worktree_env(inv: &Inv) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Some(w) = inv.worktree {
+        env.push((
+            "AI_WORKTREE".to_owned(),
+            w.worktree.to_string_lossy().into_owned(),
+        ));
+        env.push((
+            "AI_MAIN_WORKDIR".to_owned(),
+            w.main_workdir.to_string_lossy().into_owned(),
+        ));
+        if !w.container_path.is_empty() {
+            env.push(("AI_CONTAINER_PATH".to_owned(), w.container_path.clone()));
+        }
+    }
+    env
+}
+
+/// [`bash_on`] with `extra` added to bash's environment.
+pub fn bash_on_env(s: &Setup, inv: &Inv, extra: &[(&str, &str)]) -> Outcome {
     let mut args: Vec<String> = Vec::new();
     // The `=` form, so an empty value reaches bash (`--runner ""` is a
     // usage error there).
@@ -135,22 +160,14 @@ pub fn bash_on(s: &Setup, inv: &Inv) -> Outcome {
     for p in [&s.task, &s.result, &s.out] {
         args.push(p.to_string_lossy().into_owned());
     }
-    let mut env: Vec<(&str, String)> = Vec::new();
+    let mut env: Vec<(String, String)> = Vec::new();
     if let Some(r) = inv.ai_runner {
-        env.push(("AI_RUNNER", r.into()));
+        env.push(("AI_RUNNER".to_owned(), r.into()));
     }
-    if let Some(w) = inv.worktree {
-        env.push(("AI_WORKTREE", w.worktree.to_string_lossy().into_owned()));
-        env.push((
-            "AI_MAIN_WORKDIR",
-            w.main_workdir.to_string_lossy().into_owned(),
-        ));
-        if !w.container_path.is_empty() {
-            env.push(("AI_CONTAINER_PATH", w.container_path.clone()));
-        }
-    }
+    env.extend(worktree_env(inv));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    env.extend_from_slice(extra);
     let run = s.fx.eval(&args, &env);
     Outcome {
         code: run.status,
@@ -160,8 +177,10 @@ pub fn bash_on(s: &Setup, inv: &Inv) -> Outcome {
     }
 }
 
-/// Rust `evaluate` on `s`.
+/// Rust `evaluate` on `s`. The worktree variables bash's side exports
+/// are passed as the caller's `env`, as `ai-task` passes them.
 pub fn rust_on(s: &Setup, inv: &Inv) -> Outcome {
+    let env = worktree_env(inv);
     let args = EvalArgs {
         task_file: &s.task,
         result_file: &s.result,
@@ -169,7 +188,7 @@ pub fn rust_on(s: &Setup, inv: &Inv) -> Outcome {
         ai_runner: inv.ai_runner,
         model_flag: inv.model_flag,
         worktree: inv.worktree,
-        env: &[],
+        env: &env,
     };
     let mut err = Vec::new();
     let ev = evaluate(&ctx(&s.fx, &s.cfg), &args, &mut err);

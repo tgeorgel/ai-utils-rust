@@ -13,7 +13,8 @@ use crate::ctx::Ctx;
 use crate::project::project_instructions;
 use crate::providers::{RunRequest, load_provider};
 use crate::taskfile::{model_from_task_file, project_from_task_file};
-use std::io::Write;
+use crate::worktree::rewrite_workdir_paths;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tests_cmd::Tests;
@@ -124,32 +125,41 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
     }
 
     // `[ -n "$WORKTREE" ]`: an empty path is bash's unset variable.
-    if let Some(wt) = args.worktree.filter(|w| !w.worktree.as_os_str().is_empty()) {
-        if !wt.worktree.is_dir() || wt.main_workdir.as_os_str().is_empty() {
-            let _ = writeln!(
-                err,
-                "ai-eval: AI_WORKTREE={} is not a directory, or AI_MAIN_WORKDIR is unset",
-                wt.worktree.display()
-            );
-        } else {
-            // `rewrite_workdir_paths` and the worktree working directory
-            // arrive with worktree isolation.
-            let _ = writeln!(
-                err,
-                "ai-eval: worktree grading is not ported yet (phase 1b-3)"
-            );
+    let worktree = args.worktree.filter(|w| !w.worktree.as_os_str().is_empty());
+    let task = match worktree {
+        Some(wt) => {
+            // Never the main tree instead: that would grade work the task
+            // never did.
+            if !wt.worktree.is_dir() || wt.main_workdir.as_os_str().is_empty() {
+                let _ = writeln!(
+                    err,
+                    "ai-eval: AI_WORKTREE={} is not a directory, or AI_MAIN_WORKDIR is unset",
+                    wt.worktree.display()
+                );
+                return Evaluation::silent(EvalCode::NothingToGrade);
+            }
+            // The copy lives in its own temporary file, dropped on every
+            // return below, so no cleanup can ever reach the task file.
+            let copy = match rewritten_copy(ctx, args.task_file, wt, err) {
+                Ok(c) => c,
+                Err(done) => return done,
+            };
+            let mut text = Vec::new();
+            if let Err(e) = copy.as_file().read_to_end(&mut text) {
+                let _ = writeln!(err, "ai-eval: {}: {e}", copy.path().display());
+                return Evaluation::silent(EvalCode::Fail);
+            }
+            text
         }
-        return Evaluation::silent(EvalCode::NothingToGrade);
-    }
-
-    let task = match std::fs::read(args.task_file) {
-        Ok(t) => t,
-        Err(e) => {
-            // bash: both greps fail on an unreadable file, so nothing is
-            // graded (exit 2).
-            let _ = writeln!(err, "ai-eval: {}: {e}", args.task_file.display());
-            return Evaluation::silent(EvalCode::NothingToGrade);
-        }
+        None => match std::fs::read(args.task_file) {
+            Ok(t) => t,
+            Err(e) => {
+                // bash: both greps fail on an unreadable file, so nothing
+                // is graded (exit 2).
+                let _ = writeln!(err, "ai-eval: {}: {e}", args.task_file.display());
+                return Evaluation::silent(EvalCode::NothingToGrade);
+            }
+        },
     };
 
     let cfg = &ctx.cfg;
@@ -158,6 +168,8 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
         timeout_min: cfg.test_timeout_min_raw(),
         ai_runner: args.ai_runner,
         env: args.env,
+        // `( cd "$WORKTREE" && … )`.
+        cwd: worktree.map(|w| w.worktree.as_path()),
     };
     let tests = match tests_cmd::run_tests(&task, &env, err) {
         Ok(t) => t,
@@ -171,7 +183,46 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
             Tests::NoneRan => EvalCode::NothingToGrade,
         });
     }
-    grade(ctx, args, &task, err)
+    grade(ctx, args, worktree, &task, err)
+}
+
+/// `EVAL_TASK_TMP`: the task file with every reference to the main working
+/// directory (and to `## Container Path`) rewritten to the worktree, in a
+/// temporary file, read from the start. The rewrite's own stderr is
+/// discarded (`2>/dev/null`). Every failure here stops bash's `set -e`:
+/// exit 1, nothing emitted.
+fn rewritten_copy(
+    ctx: &Ctx,
+    task_file: &Path,
+    wt: &WorktreeInputs,
+    err: &mut dyn Write,
+) -> Result<tempfile::NamedTempFile, Evaluation> {
+    let fail = || Evaluation::silent(EvalCode::Fail);
+    let mut copy = tempfile::NamedTempFile::new().map_err(|e| {
+        let _ = writeln!(err, "ai-eval: mktemp: {e}");
+        fail()
+    })?;
+    // `< "$TASK_FILE"`: a failed redirect.
+    let original = std::fs::read(task_file).map_err(|e| {
+        let _ = writeln!(err, "ai-eval: {}: {e}", task_file.display());
+        fail()
+    })?;
+    let text = rewrite_workdir_paths(
+        &original,
+        &wt.main_workdir,
+        &wt.worktree,
+        &wt.container_path,
+        &ctx.home,
+        &mut std::io::sink(),
+    );
+    let written = copy
+        .write_all(&text)
+        .and_then(|()| copy.as_file_mut().seek(SeekFrom::Start(0)));
+    if let Err(e) = written {
+        let _ = writeln!(err, "ai-eval: {}: {e}", copy.path().display());
+        return Err(fail());
+    }
+    Ok(copy)
 }
 
 /// The grader call's environment: `ai-eval`'s own, so the exported
@@ -192,7 +243,13 @@ fn set(v: Option<&str>) -> Option<&str> {
 const INCONCLUSIVE: &str = "## Evaluation Inconclusive\n\nThe evaluator produced no usable verdict (authentication failure or empty response). No retry burned.";
 
 /// The grader call and verdict (bash l.296–447).
-fn grade(ctx: &Ctx, args: &EvalArgs, task: &[u8], err: &mut dyn Write) -> Evaluation {
+fn grade(
+    ctx: &Ctx,
+    args: &EvalArgs,
+    worktree: Option<&WorktreeInputs>,
+    task: &[u8],
+    err: &mut dyn Write,
+) -> Evaluation {
     let cfg = &ctx.cfg;
     // --runner → AI_RUNNER → eval_runner → default_runner.
     let runner = set(args.runner_flag)
@@ -240,7 +297,7 @@ fn grade(ctx: &Ctx, args: &EvalArgs, task: &[u8], err: &mut dyn Write) -> Evalua
             return Evaluation::silent(EvalCode::Fail);
         }
     };
-    let prompt = prompt::build(task, &instructions, &result);
+    let prompt = prompt::build(task, &instructions, worktree, &result);
 
     let (Ok(json), Ok(errf)) = (
         tempfile::NamedTempFile::new(),
@@ -253,7 +310,8 @@ fn grade(ctx: &Ctx, args: &EvalArgs, task: &[u8], err: &mut dyn Write) -> Evalua
     let req = RunRequest {
         prompt,
         model,
-        workdir: None,
+        // `"$WORKTREE"`: empty, so none, for a shared task.
+        workdir: worktree.map(|w| w.worktree.clone()),
         timeout: Duration::from_secs(cfg.eval_timeout_sec()),
         json_out: json.path().to_path_buf(),
         err_out: errf.path().to_path_buf(),

@@ -374,32 +374,6 @@ fn worktree_not_a_directory_is_2() {
 }
 
 #[test]
-fn worktree_grading_is_not_ported_yet() {
-    let dir = tempfile::tempdir().unwrap();
-    let wt = WorktreeInputs {
-        worktree: dir.path().to_path_buf(),
-        main_workdir: PathBuf::from("/x"),
-        container_path: String::new(),
-    };
-    let case = Case {
-        inv: Inv {
-            worktree: Some(&wt),
-            ..Inv::default()
-        },
-        ..Case::new("", "# t\n## Test Command\ntouch @ROOT@/ran\n")
-    };
-    let (fx, o) = run_rust(&case);
-    assert_eq!(
-        o,
-        Outcome {
-            stderr: "ai-eval: worktree grading is not ported yet (phase 1b-3)\n".into(),
-            ..outcome(2, None)
-        }
-    );
-    assert!(!fx.root().join("ran").exists());
-}
-
-#[test]
 fn empty_worktree_path_is_unset() {
     bashref_test!();
     // bash tests `[ -n "$AI_WORKTREE" ]`: an empty path grades normally.

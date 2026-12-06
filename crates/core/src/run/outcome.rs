@@ -1,8 +1,9 @@
 //! The tail of a run: the evaluation and what each verdict does to the task
-//! (`ai-task` l.990–1271, shared projects: there is no worktree to land).
+//! (`ai-task` l.990–1271). An isolated task is graded in its worktree;
+//! landing its work comes later.
 
 use super::{Deferral, Review, Run, RunOutcome, Step, abort, abort_io, io_text, temp_file, touch};
-use crate::eval::{EvalArgs, EvalCode, evaluate};
+use crate::eval::{EvalArgs, EvalCode, WorktreeInputs, evaluate};
 use crate::prompt::strategy_prompt;
 use crate::providers::RunRequest;
 use crate::suggest::generate;
@@ -45,6 +46,13 @@ impl Run<'_> {
         // bash's `export` reaches ai-eval, its test commands and its
         // grader call.
         let env = self.env();
+        // `AI_WORKTREE` and friends, exported before the grade-only check,
+        // so a resumed grading reads the worktree too.
+        let worktree = self.iso.as_ref().map(|i| WorktreeInputs {
+            worktree: i.worktree.clone(),
+            main_workdir: i.main_workdir.clone(),
+            container_path: i.container_path.clone(),
+        });
         let ev = evaluate(
             self.ctx,
             &EvalArgs {
@@ -53,7 +61,7 @@ impl Run<'_> {
                 runner_flag: Some(&eval_runner),
                 ai_runner: Some(&self.runner),
                 model_flag: None,
-                worktree: None,
+                worktree: worktree.as_ref(),
                 env: &env,
             },
             err,

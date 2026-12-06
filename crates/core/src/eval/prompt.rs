@@ -6,7 +6,9 @@
 //! trailing newline stripped. The prompt is a Rust `String`, so bytes that
 //! are not UTF-8 are replaced (a recorded departure).
 
+use super::WorktreeInputs;
 use std::borrow::Cow;
+use std::os::unix::ffi::OsStrExt;
 
 /// `cat <<'PREAMBLE'`, byte for byte (it ends with `## TASK\n\n`).
 pub(crate) const PREAMBLE: &str = r###"You are a skeptical evaluator reviewing the output of an autonomous agent. Assess whether the task was completed correctly against its acceptance criteria.
@@ -43,14 +45,35 @@ Output format:
 /// Between the task (plus project instructions) and the result.
 const RESULT_SEPARATOR: &[u8] = b"\n---\n## RESULT\n\n";
 
-/// The prompt as `ai_run "$(cat "$PROMPT_TMP")"` receives it.
-pub(crate) fn build(task: &[u8], instructions: &str, result: &[u8]) -> String {
+/// The ISOLATED WORKTREE note's `printf` format, split at its two `%s`.
+const NOTE: [&str; 3] = [
+    "\nISOLATED WORKTREE: this task ran in its own git worktree, ",
+    ", and the work to evaluate is there, uncommitted. Verify every criterion in that directory, never in the main working directory ",
+    ", which does not contain this work. Paths in the task above have already been rewritten to point at the worktree.\n",
+];
+
+/// The prompt as `ai_run "$(cat "$PROMPT_TMP")"` receives it. `task` is
+/// the rewritten copy for an isolated task, which also gets the note
+/// (a shared task's prompt is unchanged).
+pub(crate) fn build(
+    task: &[u8],
+    instructions: &str,
+    worktree: Option<&WorktreeInputs>,
+    result: &[u8],
+) -> String {
     let mut bytes = Vec::with_capacity(
         PREAMBLE.len() + task.len() + instructions.len() + RESULT_SEPARATOR.len() + result.len(),
     );
     bytes.extend_from_slice(PREAMBLE.as_bytes());
     bytes.extend_from_slice(task);
     bytes.extend_from_slice(instructions.as_bytes());
+    if let Some(wt) = worktree {
+        bytes.extend_from_slice(NOTE[0].as_bytes());
+        bytes.extend_from_slice(wt.worktree.as_os_str().as_bytes());
+        bytes.extend_from_slice(NOTE[1].as_bytes());
+        bytes.extend_from_slice(wt.main_workdir.as_os_str().as_bytes());
+        bytes.extend_from_slice(NOTE[2].as_bytes());
+    }
     bytes.extend_from_slice(RESULT_SEPARATOR);
     bytes.extend_from_slice(result);
     // `$(...)` drops NUL bytes (a NUL could not reach argv anyway).
@@ -80,8 +103,37 @@ mod tests {
     }
 
     #[test]
+    fn note_is_the_reference_printf() {
+        let script = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../reference/ai-utils/ai-eval"),
+        )
+        .expect("read reference ai-eval");
+        let start = script
+            .find("printf '\\nISOLATED WORKTREE: ")
+            .expect("note printf")
+            + "printf '".len();
+        let len = script[start..].find("' \\\n").expect("format end");
+        let format = script[start..start + len].replace("\\n", "\n");
+        assert_eq!(NOTE.join("%s"), format);
+    }
+
+    #[test]
+    fn note_after_instructions_before_result() {
+        let wt = WorktreeInputs {
+            worktree: "/r/.ai-worktrees/t".into(),
+            main_workdir: "/r".into(),
+            container_path: String::new(),
+        };
+        let p = build(b"task\n", "instr\n", Some(&wt), b"result");
+        assert!(p.ends_with(
+            "task\ninstr\n\nISOLATED WORKTREE: this task ran in its own git worktree, /r/.ai-worktrees/t, and the work to evaluate is there, uncommitted. Verify every criterion in that directory, never in the main working directory /r, which does not contain this work. Paths in the task above have already been rewritten to point at the worktree.\n\n---\n## RESULT\n\nresult"
+        ));
+    }
+
+    #[test]
     fn trailing_newlines_stripped_nuls_dropped() {
-        let p = build(b"task\0\n\n\n", "", b"result\n\n");
+        let p = build(b"task\0\n\n\n", "", None, b"result\n\n");
         assert!(p.starts_with(PREAMBLE));
         assert!(p.ends_with("task\n\n\n\n---\n## RESULT\n\nresult"));
         assert!(!p.contains('\0'));

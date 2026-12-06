@@ -6,10 +6,10 @@
 //! Each case builds twin fixtures with a git repository at `$HOME/repo`;
 //! stdout, stderr, exit status, the tree, the stub calls, the notifications,
 //! the git state and the environment each call saw must be equal once
-//! masked. No case lets a task pass: grading inside the worktree and
-//! landing come later (Tasks 5 and 6), so every case ends in a refusal, a
-//! deferral, an abort, or a failing `## Test Command` that needs no
-//! working directory.
+//! masked. Landing a passed task comes later (Task 6): the one case that
+//! passes (`grade_only_resume_grades_the_worktree`) compares its last run's
+//! grading only; every other case ends in a refusal, a deferral, an abort
+//! or a failure.
 #[macro_use]
 mod support;
 
@@ -791,4 +791,114 @@ fn gate_before_grade_only_resume() {
     assert!(!r.stdout.contains("Grade-only resume"));
     assert_eq!(r.tree["done/<TS>_t.md"], "# t\n\nreport\n");
     assert!(r.tree["review/t.md"].contains("## Awaiting-Eval"));
+}
+
+/// The grader is down for an isolated task, then the grade-only resume
+/// grades the worktree: its `## Test Command` (relative, so it depends on
+/// the working directory) finds the file the work call left uncommitted
+/// there, and neither the main tree nor a fresh worktree is used.
+#[test]
+fn grade_only_resume_grades_the_worktree() {
+    bashref_test!();
+    let c = Case {
+        config: "default_runner=alpha\nsuggest_enabled=0\neval_runner=beta\n",
+        projects: &[("demo", PROJECT)],
+        prepare: |fx| {
+            repo(fx);
+            fx.script_provider("beta");
+        },
+        // Only the executor's provider gets the hook: the work lands in
+        // the worktree it was started in.
+        provider: r#"
+stub_hook() { echo work > "$3/done.txt"; }
+"#,
+        ..case(
+            "# t\n\n## Project\ndemo\n\n## Retries\n1\n\nWrite done.txt.\n\n## Test Command\ntest -f done.txt\n\n## Acceptance Criteria\n- done.txt exists\n",
+            vec![
+                (0, None, "## Summary\nworked"),
+                (0, None, "STUB-AUTH-FAIL"),
+                (0, None, "- [PASS] done.txt exists: yes\n\nVERDICT: PASS\n"),
+            ],
+        )
+    };
+
+    // Run 1: the work call, then the grader cannot authenticate.
+    let env = bash_env();
+    let (bx, _, btask) = setup(&c);
+    let bash1 = All {
+        side: bash_side_env(&bx, &btask, None, &env),
+        git: git_state(&bx),
+        envs: call_envs(&bx),
+    };
+    let (rx, cfg, rtask) = setup(&c);
+    let (rust1, outcome, _) = rust_side(&rx, &cfg, &rtask, None, None);
+    let rust1 = All {
+        side: rust1,
+        git: git_state(&rx),
+        envs: call_envs(&rx),
+    };
+    assert_eq!(rust1, bash1, "grader_down");
+    assert_eq!(outcome, RunOutcome::Deferred(Deferral::GraderAuth));
+    assert!(rust1.side.tree["inbox/t.md"].contains("\n## Awaiting-Eval\n<TS>_t.md\n"));
+    assert_eq!(rust1.side.calls.len(), 2);
+    assert!(
+        rust1.git.contains("# .ai-worktrees/t\n?? done.txt\n"),
+        "{}",
+        rust1.git
+    );
+
+    // Run 2: the grade-only resume, on both fixtures as run 1 left them.
+    // Landing a PASS comes with Task 6, so only the grading is compared:
+    // the calls, what each saw, and the verdict.
+    // TODO(Task 6): compare the whole side, the git state included.
+    let bash = bash_side_env(&bx, &requeued(&bx, &btask), None, &env);
+    let (rust, outcome, _) = rust_side(&rx, &cfg, &requeued(&rx, &rtask), None, None);
+    assert_eq!(
+        outcome,
+        RunOutcome::Completed {
+            grade_only: true,
+            agent_status: 0
+        }
+    );
+    assert_eq!(rust.status, bash.status);
+    assert_eq!(rust.calls, bash.calls);
+    assert_eq!(call_envs(&rx), call_envs(&bx));
+    assert_eq!(rust.calls.len(), 3, "one work call in total");
+    assert_eq!(
+        rust.calls
+            .iter()
+            .map(|c| c.runner.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha", "beta", "beta"]
+    );
+    let wt = "<TREE>/repo/.ai-worktrees/t";
+    assert_eq!(rust.calls[2].args[1], wt);
+    assert!(
+        rust.calls[2]
+            .prompt
+            .contains("\nISOLATED WORKTREE: this task ran in its own git worktree, ")
+    );
+    // The worktree is reused (the gate runs before the grade-only check).
+    assert!(
+        rust.stdout.starts_with(&format!(
+            "ai-task: worktree {wt} on branch ai/t (from main)\nGrade-only resume: "
+        )),
+        "{}",
+        rust.stdout
+    );
+    for side in [&rust, &bash] {
+        assert!(
+            side.tree["DONE.md"]
+                .contains("**Status:** completed (graded on a later pass; execution not repeated)"),
+            "{}",
+            side.tree["DONE.md"]
+        );
+    }
+    // The main tree never had the work, and no other worktree was made.
+    assert!(!rx.root().join("repo/done.txt").exists());
+    assert!(rx.root().join("repo/.ai-worktrees/t/done.txt").is_file());
+    let wts: Vec<_> = std::fs::read_dir(rx.root().join("repo/.ai-worktrees"))
+        .unwrap()
+        .collect();
+    assert_eq!(wts.len(), 1);
 }
