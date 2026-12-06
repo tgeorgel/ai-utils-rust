@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-05-ai-utils-app-design.md` (§2 G0/G2/G3, §3 items 2–5, 8, 12, 13, §5 `picker.rs`, §5.2, §7). Bash reference: `reference/ai-utils/ai-task` lines 95–215, 411–503, 1275–1691; `lib.sh` lines 486–610, 776–816, 905–1040, 1077–1092, 1171–1270, 1680–1763; `CLAUDE.md` "The six gotchas" and "Other things to watch out for".
 
-**Roadmap context:** the roadmap's "phase-1b-engine" is split; this plan is slice 1 of 5 (rows added to the roadmap in Task 8). The run itself (`ai-task --run`, `ai-eval`, outcomes) is slice 2 and consumes `Spawner` and `Claimed` from here.
+**Roadmap context:** the roadmap's "phase-1b-engine" is split; this plan is slice 1 of 5 (rows in the roadmap). The run itself (`ai-task --run`, `ai-eval`, outcomes) is slice 2 and consumes `Spawner` and `Claimed` from here.
 
 ## Global Constraints
 
@@ -126,7 +126,7 @@
   - `no_runner_message`: `default_runner` unset, task without `## Runner` → stderr `No runner for '<path>': set ## Runner or default_runner.\n`, skipped.
   - `precondition_marker_skips` and `worktree_blocker_skips`.
   - `future_cooldown_marker_is_active`: marker mtime now + 10 min → unavailable.
-  - `cooldown_expiry`: marker mtime now − `auth_cooldown_min` min − 1 s → available; − (that) + 60 s → unavailable.
+  - `cooldown_expiry`: with `auth_cooldown_min=30`, marker 29 min old → unavailable, 31 min old → available. Bash uses `find -mmin -30`; the test stays a minute off the boundary, and Rust compares age < 30 × 60 s.
   - `session_name_rules`: `("beta", "a b/ç")` → `ai-beta-a-b---` (GNU `tr` works on bytes: `ç` is two bytes, so two dashes; macOS `tr` gives one, and the bash reference is the Linux one; the differential test in Task 6 confirms it); a 70-byte task name → its first 50 bytes.
   - `load_error_unknown_message`: `LoadError::Unknown` Display == `load_provider: unknown runner 'x' (no providers/x.sh under <parent of providers dir>)`.
 - [ ] **Step 2:** Run → FAIL.
@@ -145,15 +145,16 @@
   - `automatic_dispatch_records_and_passes_task_runner`: port; `run/first.state` == `task=first\nrunner=beta\nsession=ai-beta-first\nstarted=<TS>\n` (masked), spawner got `("<tree>/run/first.md", "beta", "ai-beta-first")`, stdout ends with the three lines of `ai-task` 1689–1691, printed only after a successful `spawn` (copy them verbatim from the bash source).
   - `named_task_does_not_need_valid_default_and_allows_override`, `named_task_runs_with_a_warning` (stderr `Warning: ## Precondition fails for first.md; running anyway because it was named.` + report indented two spaces), `failing_precondition_waits_and_next_is_claimed`, `dry_run_writes_no_status_file` (status files go to a temp dir that is removed; no notification), `blocked_dependency_is_not_checked`.
   - `explicit_runner_in_cooldown`: `--runner alpha`, marker fresh → stdout `Auth cooldown active for runner 'alpha' (last failure < 30m ago). Skipping.\nRe-authenticate, then run a task manually or: rm <tree>/.auth-cooldown-alpha\n`, `CooldownSkip`, exit 0.
-  - `lock_busy`: hold `.locks/inbox.lock` from the test with `lock_exclusive`; sweep with `lock_wait` = 1 s → stdout `Another launcher is holding the inbox lock (waited 1s). Skipping.`, `LockBusy`, exit 0, inbox untouched.
+  - `lock_busy`: hold `.locks/inbox.lock` from the test with `lock_exclusive`; sweep with `lock_wait` = 1 s → stdout `Another launcher is holding the inbox lock (waited 1s). Skipping.` (the message prints `lock_wait` in seconds; bash prints its 30), `LockBusy`, exit 0, inbox untouched. Not in the differential table.
   - `nothing_eligible_full_report`: inbox with a task depending on a `review/` parent, one on a missing slug, one on a queued task, one for another runner under `--runner alpha` → stdout equals the bash text block by block (headings from `ai-task` 1477–1511), two `critical` notifications; `report_blocked_chains(DeadOnly)` after a claim prints only the dead and missing blocks and notifies nothing.
   - `cycle_hint`: two tasks waiting on each other → `No runnable root: every task waits on another still-queued task (possible cycle).`
   - `odd_file_names` (Review Focus): `a b.md`, `-x.md`, `ç.md` are claimed in mtime order, moved intact, sessions per `session_name`.
   - `task_vanishing_before_move` (Review Focus): the move is `pub fn claim_move(src: &Path, dest: &Path) -> io::Result<()>`; on a missing `src` it returns `Err` and `sweep` maps that to `Refused` with no state file (test `claim_move` directly, and `sweep` with a named task path that does not exist → stderr `Task file not found: <path>`, exit 1).
   - `spawn_failure`: `FailingSpawner` → `SpawnFailed`, exit 1, the three `started` lines not printed, the task stays in `run/` with its state file (bash under `set -e` stops at a failed `tmux new-session` the same way).
+  - `dry_run_with_task_argument`: stderr `--dry-run does not take a task file argument`, `BadArgs`, exit 1.
   - `empty_inbox`: stdout `Usage: ai-task [--runner NAME] [task.md]\nNo .md task file found in <tree>/inbox\n`, exit 1; the launcher still creates `inbox/ run/ done/ review/ .locks/` (bash `mkdir -p`).
 - [ ] **Step 2:** Run → FAIL.
-- [ ] **Step 3:** Implement `sweep` in bash's order (`ai-task` 1277–1675): mkdirs → invocation runner (`resolve_runner` + `load_provider`, its error on stderr → `Refused`) → cooldown skip (no task argument only) → preconditions (real dir, or a temp dir for a dry run; named task: warning only) → dry run → `prune` → lock (30 s) → claim (named or selected; dependency check → `Blocked` with stdout `Task blocked: depends on '<dep>' which is not yet in done/.`) → on a claim: `report_blocked_chains(DeadOnly)`, then `deps.spawner.spawn`, then the three lines → `Claimed`; a spawn error → `SpawnFailed`.
+- [ ] **Step 3:** Implement `sweep` in bash's order (`ai-task` 1277–1675): mkdirs → invocation runner, **only when `--runner` is given** (`resolve_runner` + `load_provider`, its error on stderr → `Refused`; a named task with no `--runner` never loads `default_runner`) → cooldown skip (no task argument only) → preconditions (real dir, or a temp dir for a dry run; named task: warning only) → dry run → `prune` → lock (30 s) → claim (named or selected; dependency check → `Blocked` with stdout `Task blocked: depends on '<dep>' which is not yet in done/.`) → on a claim: `report_blocked_chains(DeadOnly)`, then `deps.spawner.spawn`, then the three lines → `Claimed`; a spawn error → `SpawnFailed`.
 - [ ] **Step 4: Differential** (`sweep_diff.rs`, Task 1 harness): a table of ≥ 12 scenarios (every test above that does not need a fake beyond tmux/notify-send, plus `--runner` with an invalid name) runs once through `Fixture::bash` and once through `sweep` on `clone_tree()`; equal after masking: stdout, stderr, exit status, `snapshot()`, and the spawn (bash `tmux_args` contain `new-session -d -s <session>` and `--run <file> --runner <r>`; compare session, file and runner with the `RecordingSpawner`'s).
 - [ ] **Step 5:** Run → PASS. Commit `feat(core): launcher sweep and claim`.
 
@@ -163,12 +164,13 @@
 
 **Interfaces:**
 - Consumes: `queue::{blocked_inbox_tasks, locate_dep_slug}`, `taskfile::{retries_from_task, set_retries}`, inbox lock.
-- Produces: `enum UnblockOutcome { Unblocked { file: PathBuf, old_retries: u32, also: Vec<String> }, NoSlug, NotInReview { location: DepLocation }, Ambiguous(Vec<PathBuf>), LockBusy }`; `unblock::unblock(tree: &Tree, slug: &str, out: &mut dyn Write, err: &mut dyn Write) -> UnblockOutcome`; `unblock::exit_code(&UnblockOutcome) -> u8` (`Unblocked` → 0, else 1).
+- Produces: `enum UnblockOutcome { Unblocked { file: PathBuf, old_retries: u32, also: Vec<String> }, NoSlug, NotInReview { location: DepLocation }, Ambiguous(Vec<PathBuf>), LockBusy }`; `unblock::unblock(tree: &Tree, slug: &str, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> UnblockOutcome`; `unblock::exit_code(&UnblockOutcome) -> u8` (`Unblocked` → 0, else 1).
 
 - [ ] **Step 1: Failing tests:**
   - `moves_resets_and_lists_dependents`: `review/2026-11-01_p.md` with `## Retries\n3\n`, inbox child depending on `p` → file now `inbox/2026-11-01_p.md`, `## Retries\n0\n`, stdout == `Unblocked: 2026-11-01_p.md\n  review/ → inbox/\n  ## Retries reset: 3 → 0\n  also unblocks:\n  - <child>\nNote: nothing here checked the task file. If the reason it reached\nreview/ is still in it, the next evaluation sends it straight back.\n`.
   - `path_components_stripped`: `../../etc/p.md` → slug `p`.
   - `ambiguous_refused`: two dated `p` files → stderr lists both (`  - <path>` sorted), nothing moves.
+  - `lock_busy_resets_retries_anyway` (bash quirk, reproduced): inbox lock held, 1 s wait → stderr `Could not take the inbox lock (waited 1s). Nothing moved.`, `LockBusy`, the file is still in `review/` **with `## Retries` already reset to 0** (bash calls `set_retries` before taking the lock). `unblock` takes `lock_wait: Duration` like `sweep`.
   - `not_in_review_says_where`: slug in `inbox/` → `It is currently in: inbox/`; nowhere → `That slug is nowhere in the pipeline.`; empty → `--unblock requires a task slug.`
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement (bash order: slug, matches, blocked list **before** the move, `set_retries`, move under the inbox lock).
 - [ ] **Step 4: Differential:** each case above through `Fixture::bash(&["--unblock", slug])` vs `unblock` on a clone: stdout, stderr, status, snapshot.
