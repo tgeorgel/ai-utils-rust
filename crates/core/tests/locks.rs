@@ -103,3 +103,11 @@ fn interop_bash_blocks_rust() {
     child.wait().unwrap();
     assert!(try_lock(&path).unwrap().is_some());
 }
+
+#[test]
+fn huge_wait_does_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = Tree::new(dir.path()).inbox_lock();
+    let g = lock_exclusive(&path, Duration::MAX).unwrap();
+    drop(g);
+}

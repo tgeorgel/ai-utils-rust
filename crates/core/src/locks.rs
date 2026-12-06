@@ -68,16 +68,23 @@ fn try_on(file: &File) -> io::Result<bool> {
 /// `flock -w`. `Duration::ZERO` tries once.
 pub fn lock_exclusive(path: &Path, wait: Duration) -> Result<LockGuard, LockError> {
     let file = open(path)?;
-    let deadline = Instant::now() + wait;
+    // A wait too large to represent means "wait forever".
+    let deadline = Instant::now().checked_add(wait);
     loop {
         if try_on(&file)? {
             return Ok(LockGuard { _file: file });
         }
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(LockError::Timeout);
-        }
-        std::thread::sleep(POLL.min(deadline - now));
+        let pause = match deadline {
+            Some(d) => {
+                let now = Instant::now();
+                if now >= d {
+                    return Err(LockError::Timeout);
+                }
+                POLL.min(d - now)
+            }
+            None => POLL,
+        };
+        std::thread::sleep(pause);
     }
 }
 
