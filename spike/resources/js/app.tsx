@@ -1,5 +1,8 @@
 import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
+import { configureEcho } from '@laravel/echo-react';
+
+configureEcho({ broadcaster: 'reverb', namespace: false });
 
 void createInertiaApp({
     serverHead: true,

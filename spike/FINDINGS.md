@@ -62,3 +62,21 @@ Needs tokio features `net`, `process`, `time` and the `libc` crate.
 Risk for 1c: a Unix socket path is limited to 104 bytes on macOS (108 on
 Linux). `~/.config/ai-utils/run/<task-slug>.sock` with a long task slug can
 exceed it; name sockets by a short run id, not the slug.
+
+## Inertia page, AI Elements, live events (Task 3)
+
+Setup that worked: `npx shadcn@latest init -t laravel -b radix -p nova`
+(must name a preset, else it prompts even with `-y`), then
+`npx ai-elements@latest add conversation message prompt-input tool`,
+`npm install @laravel/echo-react laravel-echo pusher-js`, `reverb` Cargo
+feature, `BROADCAST_CONNECTION=reverb`, `configureEcho({ broadcaster: 'reverb', namespace: false })`,
+`spike reverb:start` as a second process. `spike:emit` uses
+`broadcast::public("run.spike").send_now("message", json!(..))` (no queue
+worker needed); the page listens with `useEchoPublic('run.spike', '.message', …)`.
+
+| Question | macOS | Linux | Answer |
+|---|---|---|---|
+| Page shows the three emitted messages without a reload | observed (Chrome: initial message + `step 1..3`, status `connected`) | not verified (no browser in the container) | yes |
+| AI Elements without the Vercel AI SDK runtime | observed | — | yes: every import from `ai` is `import type` (`UIMessage`, `ToolUIPart`, `ChatStatus`…), erased at build. The `ai` package is still installed as a dependency for the types |
+| `ai-elements` CLI file placement | observed | — | **wrong**: it wrote `src/components/ai-elements/` (inside the Rust `src/`!) despite `components.json` aliases; moved by hand to `resources/js/components/ai-elements/` |
+| Reverb in production | — | — | **adjust**: the framework docs call `reverb:start` "for local development" and point production at Laravel Cloud. For a desktop app the local server *is* production; it binds `0.0.0.0:8080` by default — must set `REVERB_SERVER_HOST=127.0.0.1` (done here) and a free port. It is a second process to supervise, beside the HTTP server |
