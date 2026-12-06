@@ -15,6 +15,7 @@ use ai_core::tree::Tree;
 use chrono::{Local, NaiveDateTime};
 use pretty_assertions::assert_eq;
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -61,6 +62,9 @@ struct Scenario {
     /// `@x` stands for `<tasks>/x` of the fixture the side runs on.
     args: &'static [&'static str],
     active_session: Option<&'static str>,
+    /// bash gets `@x` as the relative `tasks/x`, run from the fixture root;
+    /// `sweep` gets the absolute path plus that text as `task_display`.
+    relative: bool,
 }
 
 fn sc(
@@ -75,6 +79,7 @@ fn sc(
         setup: Box::new(setup),
         args,
         active_session: None,
+        relative: false,
     }
 }
 
@@ -248,6 +253,27 @@ fn scenarios() -> Vec<Scenario> {
         sc("named_already_in_run", ALPHA, &["@run/again.md"], |fx| {
             put(fx, "run/again.md", "# again\n")
         }),
+        Scenario {
+            relative: true,
+            ..sc("relative_not_found", ALPHA, &["@inbox/gone.md"], |fx| {
+                task(fx, "other", None, "", 101)
+            })
+        },
+        Scenario {
+            relative: true,
+            ..sc("relative_no_runner", "", &["@inbox/bare.md"], |fx| {
+                task(fx, "bare", None, "", 101)
+            })
+        },
+        Scenario {
+            relative: true,
+            ..sc(
+                "relative_claim_with_warning",
+                ALPHA,
+                &["@inbox/first.md"],
+                |fx| precond(fx, "first", "false", 101),
+            )
+        },
     ]
 }
 
@@ -288,6 +314,11 @@ fn run_rust(fx: &Fixture, sc: &Scenario) -> (BashRun, Option<Claimed>) {
         home,
     };
     let args: Vec<String> = sc.args.iter().map(|a| resolve_arg(fx, a)).collect();
+    let typed = sc
+        .args
+        .iter()
+        .find_map(|a| a.strip_prefix('@'))
+        .map(|rel| OsString::from(format!("tasks/{rel}")));
     let (mut runner, mut task, mut dry_run) = (None, None::<PathBuf>, false);
     let mut i = 0;
     while i < args.len() {
@@ -316,6 +347,7 @@ fn run_rust(fx: &Fixture, sc: &Scenario) -> (BashRun, Option<Claimed>) {
     let sweep_args = SweepArgs {
         runner_flag: runner,
         task: task.as_deref(),
+        task_display: typed.as_deref().filter(|_| sc.relative),
         dry_run,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -340,14 +372,25 @@ fn check(sc: &Scenario) {
     (sc.setup)(&fx);
     let copy = fx.clone_tree();
 
-    let args: Vec<String> = sc.args.iter().map(|a| resolve_arg(&fx, a)).collect();
+    let args: Vec<String> = sc
+        .args
+        .iter()
+        .map(|a| match a.strip_prefix('@') {
+            Some(rel) if sc.relative => format!("tasks/{rel}"),
+            _ => resolve_arg(&fx, a),
+        })
+        .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let env: Vec<(&str, &str)> = sc
         .active_session
         .map(|s| ("ACTIVE_SESSION", s))
         .into_iter()
         .collect();
-    let raw = fx.bash(&args, &env);
+    let raw = if sc.relative {
+        fx.bash_in(fx.root(), &args, &env)
+    } else {
+        fx.bash(&args, &env)
+    };
     let bash = fx.mask_run(&raw);
     let (rust, claimed) = run_rust(&copy, sc);
 

@@ -120,6 +120,16 @@ impl Fixture {
     }
 
     pub fn bash(&self, args: &[&str], env: &[(&str, &str)]) -> BashRun {
+        self.bash_from(None, args, env)
+    }
+
+    /// `bash` run with `cwd` as the working directory, so a relative task
+    /// argument resolves against it.
+    pub fn bash_in(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> BashRun {
+        self.bash_from(Some(cwd), args, env)
+    }
+
+    fn bash_from(&self, cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> BashRun {
         let root = self.root();
         let tmux_capture = root.join("tmux.txt");
         let notify_log = root.join("notify.txt");
@@ -140,6 +150,9 @@ impl Fixture {
             .env("NOTIFY_LOG", &notify_log);
         for (k, v) in env {
             cmd.env(k, v);
+        }
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
         }
         let out = output_retrying(&mut cmd);
 

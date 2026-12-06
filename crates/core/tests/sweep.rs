@@ -14,8 +14,10 @@ use chrono::{NaiveDate, NaiveDateTime};
 use pretty_assertions::assert_eq;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -209,6 +211,7 @@ impl Env {
         let args = SweepArgs {
             runner_flag: runner,
             task,
+            task_display: None,
             dry_run,
         };
         self.sweep_with(args, &self.spawner)
@@ -599,6 +602,7 @@ fn spawn_failure() {
     let args = SweepArgs {
         runner_flag: None,
         task: None,
+        task_display: None,
         dry_run: false,
     };
     let r = e.sweep_with(args, &FailingSpawner);
@@ -742,4 +746,101 @@ fn write_run_state_format() {
         "s",
         fixed_now().1,
     );
+}
+
+#[test]
+fn task_argument_is_printed_as_typed() {
+    let mut e = env_with("");
+    let gone = e.ctx.tree.inbox().join("gone.md");
+    let args = SweepArgs {
+        runner_flag: None,
+        task: Some(&gone),
+        task_display: Some(OsStr::new("tasks/inbox/gone.md")),
+        dry_run: false,
+    };
+    let r = e.sweep_with(args, &e.spawner);
+    assert_eq!(r.stderr, "Task file not found: tasks/inbox/gone.md\n");
+    assert_eq!(r.outcome, SweepOutcome::Refused);
+
+    let bare = e.task("bare", None, "");
+    let args = SweepArgs {
+        task: Some(&bare),
+        task_display: Some(OsStr::new("./inbox/bare.md")),
+        ..SweepArgs::default()
+    };
+    let r = e.sweep_with(args, &e.spawner);
+    assert_eq!(
+        r.stderr,
+        "No runner for './inbox/bare.md': no ## Runner section and no default_runner in config.\n"
+    );
+    assert_eq!(r.outcome, SweepOutcome::NoRunner);
+}
+
+fn source_file(dir: &Path) -> (PathBuf, SystemTime) {
+    let src = dir.join("src.md");
+    fs::write(&src, "body\n").unwrap();
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o640)).unwrap();
+    let m = SystemTime::UNIX_EPOCH + Duration::from_secs(1_234_567);
+    fs::File::options()
+        .write(true)
+        .open(&src)
+        .unwrap()
+        .set_modified(m)
+        .unwrap();
+    (src, m)
+}
+
+#[test]
+fn copy_then_remove_keeps_bytes_mtime_and_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let (src, m) = source_file(d.path());
+    let dest = d.path().join("dest.md");
+    copy_then_remove(&src, &dest).unwrap();
+    assert!(!src.exists());
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "body\n");
+    let md = fs::metadata(&dest).unwrap();
+    assert_eq!(md.modified().unwrap(), m);
+    assert_eq!(md.permissions().mode() & 0o777, 0o640);
+}
+
+#[test]
+fn copy_then_remove_failures_leave_no_dest() {
+    let d = tempfile::tempdir().unwrap();
+    let dest = d.path().join("dest.md");
+    assert!(copy_then_remove(&d.path().join("missing.md"), &dest).is_err());
+    assert!(!dest.exists());
+
+    // The source cannot be removed: the copy is undone, the source kept.
+    if rustix::process::geteuid().is_root() {
+        return; // root ignores directory permissions
+    }
+    let ro = d.path().join("ro");
+    fs::create_dir(&ro).unwrap();
+    let (src, _) = source_file(&ro);
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+    let r = copy_then_remove(&src, &dest);
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(r.is_err());
+    assert!(src.exists());
+    assert!(!dest.exists());
+}
+
+#[test]
+fn claim_move_falls_back_across_filesystems() {
+    let d = tempfile::tempdir().unwrap();
+    let (src, m) = source_file(d.path());
+    let dest = d.path().join("dest.md");
+    let exdev = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::CrossesDevices));
+    claim_move_via(&src, &dest, &exdev).unwrap();
+    assert!(!src.exists());
+    assert_eq!(fs::metadata(&dest).unwrap().modified().unwrap(), m);
+
+    // Any other rename error is returned as is, nothing copied.
+    let (src, _) = source_file(d.path());
+    let other = d.path().join("other.md");
+    let denied = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    let e = claim_move_via(&src, &other, &denied).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(src.exists());
+    assert!(!other.exists());
 }

@@ -23,6 +23,7 @@ use crate::queue::{dep_satisfied, inbox_by_age};
 use crate::taskfile::depends_on_from_task;
 use crate::tree::Tree;
 use chrono::NaiveDateTime;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ pub struct SweepArgs<'a> {
     pub runner_flag: Option<&'a str>,
     /// A named task file, absolute.
     pub task: Option<&'a Path>,
+    /// The task argument as typed, for messages only (`None`: `task`).
+    pub task_display: Option<&'a OsStr>,
     pub dry_run: bool,
 }
 
@@ -134,9 +137,40 @@ pub fn write_run_state(
 }
 
 /// The claim's move (`mv "$f" "$dest"`): a rename, so the file keeps its
-/// bytes and mtime. Fails when `src` has vanished.
+/// bytes and mtime, or a copy across filesystems, as `mv` does. Fails when
+/// `src` has vanished.
 pub fn claim_move(src: &Path, dest: &Path) -> io::Result<()> {
-    fs::rename(src, dest)
+    claim_move_via(src, dest, &|s: &Path, d: &Path| fs::rename(s, d))
+}
+
+/// [`claim_move`] with the rename injected (a test seam for EXDEV): a
+/// rename failing with `CrossesDevices` falls back to [`copy_then_remove`].
+pub fn claim_move_via(
+    src: &Path,
+    dest: &Path,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match rename(src, dest) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_then_remove(src, dest),
+        r => r,
+    }
+}
+
+/// `mv` across filesystems: copy (bytes and permissions), set the source's
+/// mtime, fsync, then remove the source. Any failure removes the copy and
+/// returns the error, leaving the source in place.
+pub fn copy_then_remove(src: &Path, dest: &Path) -> io::Result<()> {
+    let mtime = fs::metadata(src)?.modified()?;
+    let finish = || -> io::Result<()> {
+        fs::copy(src, dest)?;
+        let f = fs::File::options().write(true).open(dest)?;
+        f.set_modified(mtime)?;
+        f.sync_all()?;
+        fs::remove_file(src)
+    };
+    finish().inspect_err(|_| {
+        let _ = fs::remove_file(dest);
+    })
 }
 
 /// What happened under the inbox lock.
@@ -183,10 +217,11 @@ impl Claimer<'_> {
     }
 
     /// `claim` with a task argument: run as asked, whatever the runner filter.
-    fn named(&self, f: &Path, err: &mut dyn Write) -> Claim {
+    /// `shown` is the argument as typed, for the messages that echo it.
+    fn named(&self, f: &Path, shown: &str, err: &mut dyn Write) -> Claim {
         let ctx = self.ctx;
         if !f.is_file() {
-            let _ = writeln!(err, "Task file not found: {}", f.display());
+            let _ = writeln!(err, "Task file not found: {shown}");
             return Claim::Refused;
         }
         let content = read_lossy(f);
@@ -197,7 +232,7 @@ impl Claimer<'_> {
         }
         let name = task_name(f);
         let Some(runner) = resolve_runner(ctx, self.flag, Some(f)) else {
-            return Claim::NoRunner(f.display().to_string());
+            return Claim::NoRunner(shown.to_owned());
         };
         if let Err(e) = load_provider(&runner, Some(&providers_dir(ctx)), &ctx.cfg) {
             let _ = writeln!(err, "{e}");
@@ -405,7 +440,13 @@ pub fn sweep(
             now,
         };
         match args.task {
-            Some(f) => claimer.named(f, err),
+            Some(f) => {
+                let shown = match args.task_display {
+                    Some(d) => d.to_string_lossy(),
+                    None => f.as_os_str().to_string_lossy(),
+                };
+                claimer.named(f, &shown, err)
+            }
             None => claimer.selected(&precond_dir, err),
         }
         // The lock is released here: everything below runs unlocked.
