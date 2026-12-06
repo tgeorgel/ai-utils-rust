@@ -57,13 +57,43 @@ pub struct Side {
     pub notifications: Vec<String>,
 }
 
+/// Masks commit hashes: on every line holding `**Branch:**` or `ai-task:`,
+/// each `\b[0-9a-f]{7,40}\b` becomes `<SHA>`. Other lines are untouched, so
+/// an epoch or a long number elsewhere survives.
+pub fn mask_sha(s: &str) -> String {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let hex = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+    let mut out = String::with_capacity(s.len());
+    for line in s.split_inclusive('\n') {
+        if !line.contains("**Branch:**") && !line.contains("ai-task:") {
+            out.push_str(line);
+            continue;
+        }
+        let b = line.as_bytes();
+        let (mut i, mut copied) = (0, 0);
+        while i < b.len() {
+            let at_start = i == 0 || !word(b[i - 1]);
+            let n = b[i..].iter().take_while(|&&c| hex(c)).count();
+            let at_end = b.get(i + n).is_none_or(|&c| !word(c));
+            if at_start && (7..=40).contains(&n) && at_end {
+                out.push_str(&line[copied..i]);
+                out.push_str("<SHA>");
+                copied = i + n;
+            }
+            i += n.max(1);
+        }
+        out.push_str(&line[copied..]);
+    }
+    out
+}
+
 /// The tree with masked keys. Two files whose paths mask to the same key
 /// (two timestamps in one name) would hide one of them: that panics.
 pub fn masked_tree(fx: &Fixture) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (k, v) in fx.snapshot() {
         let key = super::mask(&k, fx.root());
-        let value = String::from_utf8_lossy(&v).into_owned();
+        let value = mask_sha(&String::from_utf8_lossy(&v));
         if out.insert(key.clone(), value).is_some() {
             panic!("masked tree key collision: {key} (from {k})");
         }
@@ -82,8 +112,8 @@ pub fn bash_side(fx: &Fixture, task: &Path, runner_flag: Option<&str>) -> Side {
     // Waits for detached children too (the `ai-propose` launch).
     let out = fx.mask_run(&fx.bash_waiting(&args, &[]));
     Side {
-        stdout: out.stdout,
-        stderr: out.stderr,
+        stdout: mask_sha(&out.stdout),
+        stderr: mask_sha(&out.stderr),
         status: out.status,
         tree: masked_tree(fx),
         calls: calls(fx),
@@ -114,7 +144,7 @@ pub fn rust_side(
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let outcome = run(&ctx, &args, &deps, &mut out, &mut err);
-    let m = |b: &[u8]| super::mask(&String::from_utf8_lossy(b), fx.root());
+    let m = |b: &[u8]| mask_sha(&super::mask(&String::from_utf8_lossy(b), fx.root()));
     let side = Side {
         stdout: m(&out),
         stderr: m(&err),

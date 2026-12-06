@@ -326,6 +326,53 @@ impl Fixture {
         files
     }
 
+    /// A git repository at `$HOME/<rel>` (canonical path): branch `main`, the
+    /// local config of the Global Constraints, and one commit of `file.txt`
+    /// and `sub/inner.txt`, as `test_worktree.sh` builds its `$REPO`.
+    pub fn git_repo(&self, rel: &str) -> PathBuf {
+        let repo = self.root().join(rel);
+        fs::create_dir_all(repo.join("sub")).expect("create repo dir");
+        let repo = fs::canonicalize(&repo).expect("canonical repo");
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("user.name", "test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git_in(&repo, &["config", k, v]);
+        }
+        fs::write(repo.join("file.txt"), "one\n").expect("write file.txt");
+        fs::write(repo.join("sub/inner.txt"), "sub\n").expect("write inner.txt");
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "init"]);
+        repo
+    }
+
+    /// `source lib.sh; <script>` in bash, from `$HOME`, in the environment of
+    /// `command` plus `test_worktree.sh`'s git variables.
+    pub fn bash_lib(&self, script: &str) -> std::process::Output {
+        let root = self.root();
+        let system_path = std::env::var("PATH").unwrap_or_default();
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c")
+            .arg(format!("source \"$AIU_LIB\"; {script}"))
+            .current_dir(root)
+            .env_clear()
+            .env("AIU_LIB", root.join("app/lib.sh"))
+            .env("HOME", root)
+            .env("TASKS_DIR", root.join("tasks"))
+            .env(
+                "PATH",
+                format!("{}:{system_path}", root.join("bin").display()),
+            )
+            .env("TZ", "UTC")
+            .env("AIU_FIXED_EPOCH", FIXED_EPOCH.to_string());
+        for (k, v) in GIT_ENV {
+            cmd.env(k, v);
+        }
+        output_retrying(&mut cmd)
+    }
+
     /// A new fixture with the same tree and the same file mtimes.
     pub fn clone_tree(&self) -> Fixture {
         let copy = Fixture::new();
@@ -335,6 +382,40 @@ impl Fixture {
         }
         copy
     }
+}
+
+/// The git environment of `test_worktree.sh`: no global or system config,
+/// a fixed identity.
+pub const GIT_ENV: [(&str, &str); 6] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_AUTHOR_NAME", "test"),
+    ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+    ("GIT_COMMITTER_NAME", "test"),
+    ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+];
+
+/// `git -C <dir> <args>` in the `GIT_ENV` environment; stdout, trailing
+/// newlines dropped. Panics when git fails.
+pub fn git_in(dir: &Path, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    for (k, v) in GIT_ENV {
+        cmd.env(k, v);
+    }
+    let out = cmd
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?} in {}: {}",
+        dir.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .trim_end_matches('\n')
+        .to_owned()
 }
 
 /// `cmd.output()`, retried on ETXTBSY: another test thread may have forked

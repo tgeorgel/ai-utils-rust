@@ -81,3 +81,102 @@ pub fn add_worktree(f: &Fixture, key: &str) -> PathBuf {
     );
     wt
 }
+
+/// Branch `name` from `from` with one commit adding `<file>` = `text`, made in
+/// a throwaway worktree under `scratch` that is removed again. The repo is a
+/// `launcher::Fixture::git_repo`.
+pub fn branch_with_commit(
+    repo: &Path,
+    scratch: &Path,
+    name: &str,
+    from: &str,
+    file: &str,
+    text: &str,
+) {
+    use super::launcher::git_in;
+    let wt = scratch.join(format!("wt-{}", name.replace('/', "-")));
+    git_in(repo, &["branch", "-q", name, from]);
+    git_in(repo, &["worktree", "add", "-q", wt.to_str().unwrap(), name]);
+    fs::write(wt.join(file), text).unwrap();
+    git_in(&wt, &["add", "-A"]);
+    git_in(&wt, &["commit", "-q", "-m", "task commit"]);
+    git_in(
+        repo,
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    );
+}
+
+/// One commit of `<file>` = `text` on the checked-out branch.
+pub fn commit_file(repo: &Path, file: &str, text: &str, msg: &str) {
+    use super::launcher::git_in;
+    fs::write(repo.join(file), text).unwrap();
+    git_in(repo, &["add", file]);
+    git_in(repo, &["commit", "-q", "-m", msg]);
+}
+
+/// Registers `<repo>/.ai-worktrees/<key>` on a new `ai/<key>` from `main`,
+/// with the exclude entry `worktree_ensure` writes.
+pub fn add_ai_worktree(repo: &Path, key: &str) -> PathBuf {
+    use super::launcher::git_in;
+    let exclude = repo.join(".git/info/exclude");
+    let mut text = fs::read_to_string(&exclude).unwrap_or_default();
+    if !text.lines().any(|l| l == "/.ai-worktrees/") {
+        text.push_str("/.ai-worktrees/\n");
+        fs::write(&exclude, text).unwrap();
+    }
+    let wt = repo.join(".ai-worktrees").join(key);
+    let branch = format!("ai/{key}");
+    git_in(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    wt
+}
+
+/// The tree of `test_worktree.sh`'s `task_base_branch` block: project `based`
+/// (base `main`), no project `plain`, briefs with and without a base, a gone
+/// brief, `~/home-brief.md`, and one inbox task per case. Returns the inbox.
+pub fn base_branch_tree(fx: &super::launcher::Fixture) -> PathBuf {
+    let t = fx.tasks();
+    fs::create_dir_all(t.join("projects")).unwrap();
+    fs::create_dir_all(t.join("briefs/done")).unwrap();
+    fs::write(
+        t.join("projects/based.md"),
+        "## Isolation: worktree\n\n## Base Branch: main\n",
+    )
+    .unwrap();
+    let based = t.join("briefs/done/based-brief.md");
+    fs::write(&based, "# brief\n\n## Base Branch: `feature/x`\n").unwrap();
+    let plain = t.join("briefs/done/plain-brief.md");
+    fs::write(&plain, "# brief without a base\n").unwrap();
+    let gone = t.join("briefs/done/gone-brief.md");
+    fs::copy(&based, fx.root().join("home-brief.md")).unwrap();
+    let bt = t.join("inbox");
+    let w = |name: &str, body: String| fs::write(bt.join(name), body).unwrap();
+    let with_brief = |b: &Path| format!("## Project\nbased\n\n## Brief\n{}\n", b.display());
+    w(
+        "2026-10-30_own.md",
+        format!(
+            "## Project\nbased\n\n## Base Branch\nfeature/task\n\n## Brief\n{}\n",
+            based.display()
+        ),
+    );
+    w("2026-10-30_from-brief.md", with_brief(&based));
+    w(
+        "2026-10-30_tilde.md",
+        "## Project\nbased\n\n## Brief\n`~/home-brief.md`\n".into(),
+    );
+    w("2026-10-30_plain.md", with_brief(&plain));
+    w("2026-10-30_gone.md", with_brief(&gone));
+    w("2026-10-30_none.md", "## Project\nbased\n".into());
+    w("2026-10-30_unset.md", "## Project\nplain\n".into());
+    bt
+}

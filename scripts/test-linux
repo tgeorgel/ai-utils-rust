@@ -15,6 +15,24 @@ exec docker run --rm \
     if ! awk --version 2>/dev/null | head -1 | grep -q "GNU Awk" || ! command -v flock >/dev/null; then
       apt-get update -qq && apt-get install -y -qq gawk util-linux
     fi
+    # `git worktree add --relative-paths` needs git >= 2.48; the image ships
+    # older. The backports packages are fetched once into the cargo volume,
+    # then installed from there: offline after the first run.
+    git_ok() { git --version | awk '"'"'{ split($3, v, "."); exit !(v[1] > 2 || (v[1] == 2 && v[2] >= 48)) }'"'"'; }
+    if ! git_ok; then
+      debs=/cargo-home/git-backports
+      if [ ! -f "$debs/.complete" ]; then
+        suite="$(. /etc/os-release && echo "$VERSION_CODENAME")-backports"
+        echo "deb http://deb.debian.org/debian $suite main" > /etc/apt/sources.list.d/backports.list
+        rm -rf "$debs.tmp" && mkdir -p "$debs.tmp/partial"
+        apt-get update -qq
+        apt-get install -y -qq --download-only -t "$suite" -o Dir::Cache::Archives="$debs.tmp" git
+        rm -rf "$debs.tmp/partial" "$debs.tmp/lock" "$debs" && mv "$debs.tmp" "$debs" && touch "$debs/.complete"
+      fi
+      dpkg -i "$debs"/*.deb >/dev/null
+    fi
+    git --version
+    git_ok || { echo "test-linux: git >= 2.48 required" >&2; exit 1; }
     # Use the image toolchain rather than auto-installing the pinned one each run.
     export RUSTUP_TOOLCHAIN="$(rustup toolchain list | head -1 | cut -d" " -f1)"
     echo "toolchain: $RUSTUP_TOOLCHAIN"; cargo --version
