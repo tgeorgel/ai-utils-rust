@@ -44,3 +44,21 @@ flags itself (clap cannot own `-n`). Dashed names would also allow
 Consequence for phase 1c: `main` must `chdir` to the app's base before
 `configure()`, so every CLI argument naming a file must be made absolute
 **before** that chdir (or the app must stop depending on cwd for `.env`).
+
+## Detached runs and control socket (Task 4)
+
+`spike:launch ID` re-executes the binary as `spike:exec ID` with
+`pre_exec(setsid)`, stdin `/dev/null`, stdout/stderr to `run/ID.out|.err`, and
+returns at once. `spike:exec` runs the stand-in agent, appends each line to
+`run/ID.events.jsonl` and listens on `run/ID.sock` (tokio `UnixListener`).
+Needs tokio features `net`, `process`, `time` and the `libc` crate.
+
+| Question | macOS | Linux | Answer |
+|---|---|---|---|
+| Run survives its launching terminal | observed | observed | yes: harness (`pty.fork`, close the pty, SIGHUP the launching job) — the launching shell dies by signal 1, events go 3 → 6 afterwards. The run has its own session/group, no tty, parent PID 1 |
+| `printf 'stop\n' \| nc -U run/ID.sock` stops it | observed | observed | yes, exits 0, writes `{"stopped":true}`, removes the socket; the agent child is killed (`kill_on_drop` + explicit kill), none left behind |
+| Natural end | observed | observed | three events, exit 0, socket removed |
+
+Risk for 1c: a Unix socket path is limited to 104 bytes on macOS (108 on
+Linux). `~/.config/ai-utils/run/<task-slug>.sock` with a long task slug can
+exceed it; name sockets by a short run id, not the slug.
