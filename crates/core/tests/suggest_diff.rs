@@ -679,3 +679,57 @@ fn listing(root: &Path) -> Vec<(String, String)> {
     v.sort();
     v
 }
+
+/// Two quirks whose only bash trace beyond stdout and files is on stderr:
+/// a value starting with `-` is an option to `basename` (empty result), and
+/// a `suggest_max` that `[ -ge ]` cannot read caps nothing.
+#[test]
+fn dash_values_and_unreadable_cap() {
+    bashref_test!();
+    let text = leak(format!(
+        "{}{}{}{}{}{}",
+        stub("-x", "p", "dash slug"),
+        stub("dash-target", "-x", "dash project"),
+        stub("s1", "p", "a"),
+        stub("s2", "p", "b"),
+        stub("s3", "p", "c"),
+        stub("s4", "p", "d"),
+    ));
+    let c = sug(
+        "default_runner=alpha\nsuggest_enabled=1\nsuggest_max=abc\n",
+        TASK,
+        &[("p", P_PLAIN)],
+        0,
+        text,
+    );
+    let (bx, _, btask) = setup(&c);
+    let mut bash = bash_side(&bx, &btask, None);
+    let (rx, cfg, rtask) = setup(&c);
+    let (mut rust, _, _) = rust_side(&rx, &cfg, &rtask, None, None);
+    assert!(bash.stderr.contains("basename:"), "{}", bash.stderr);
+    assert!(
+        bash.stderr.contains("integer expression expected"),
+        "{}",
+        bash.stderr
+    );
+    bash.stderr.clear();
+    rust.stderr.clear();
+    assert_eq!(rust, bash);
+    assert_eq!(
+        lines(&rust),
+        [
+            "ai-task: job 't': suggestion had no usable slug — not written",
+            "ai-task: job 't': refuse stub 'dash-target' — target project 'none' is not a permitted target",
+            "ai-task: job 't': wrote suggestion → s1",
+            "ai-task: job 't': wrote suggestion → s2",
+            "ai-task: job 't': wrote suggestion → s3",
+            "ai-task: job 't': wrote suggestion → s4",
+            "ai-task: suggester wrote 4 follow-up(s) for 't', 2 skipped (cap abc)",
+        ]
+    );
+    assert!(
+        rust.calls[2]
+            .prompt
+            .contains("- Propose AT MOST abc stubs.\n")
+    );
+}
