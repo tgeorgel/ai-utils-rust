@@ -196,8 +196,10 @@ impl Config {
     pub fn suggest_enabled(&self) -> bool {
         self.non_empty("suggest_enabled").unwrap_or("1") == "1"
     }
-    pub fn suggest_max(&self) -> u32 {
-        self.number("suggest_max", 3)
+    /// `${suggest_max:-3}`, as written: the suggester puts it in its prompt
+    /// and compares with `[ -ge ]`, so it is never parsed here.
+    pub fn suggest_max_raw(&self) -> &str {
+        self.non_empty("suggest_max").unwrap_or("3")
     }
     pub fn brief_timeout_min(&self) -> u64 {
         self.number("brief_timeout_min", 45)

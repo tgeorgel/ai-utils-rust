@@ -151,11 +151,7 @@ pub fn generate(
         targets.push_str("\n(The origin project declares no ## Relationships, so it is the ONLY permitted target.)");
     }
     // `$SUGGEST_MAX` as the config spells it.
-    let max = ctx
-        .cfg
-        .get("suggest_max")
-        .filter(|v| !v.is_empty())
-        .unwrap_or("3");
+    let max = ctx.cfg.suggest_max_raw();
 
     let text = ask(
         ctx,

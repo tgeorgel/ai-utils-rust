@@ -29,7 +29,7 @@ fn defaults_when_missing() {
     assert!(c.review_proposals());
     assert_eq!(c.propose_timeout_min(), 10);
     assert!(c.suggest_enabled());
-    assert_eq!(c.suggest_max(), 3);
+    assert_eq!(c.suggest_max_raw(), "3");
     assert_eq!(c.brief_timeout_min(), 45);
     assert!(c.scheduled_enabled());
     assert_eq!(c.scheduled_timeout_min(), 30);
@@ -197,4 +197,14 @@ fn precondition_timeout_is_never_unbounded() {
         parse("precondition_timeout_sec=7\n").precondition_timeout_sec(),
         7
     );
+}
+
+/// `$SUGGEST_MAX` as written: the suggester puts it in its prompt and
+/// compares with `[ -ge ]`, so `01` and `abc` stay as they are; empty is the
+/// default.
+#[test]
+fn suggest_max_is_raw_text() {
+    assert_eq!(parse("suggest_max=01\n").suggest_max_raw(), "01");
+    assert_eq!(parse("suggest_max=abc\n").suggest_max_raw(), "abc");
+    assert_eq!(parse("suggest_max=\n").suggest_max_raw(), "3");
 }
