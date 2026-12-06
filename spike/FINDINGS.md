@@ -80,3 +80,23 @@ worker needed); the page listens with `useEchoPublic('run.spike', '.message', �
 | AI Elements without the Vercel AI SDK runtime | observed | — | yes: every import from `ai` is `import type` (`UIMessage`, `ToolUIPart`, `ChatStatus`…), erased at build. The `ai` package is still installed as a dependency for the types |
 | `ai-elements` CLI file placement | observed | — | **wrong**: it wrote `src/components/ai-elements/` (inside the Rust `src/`!) despite `components.json` aliases; moved by hand to `resources/js/components/ai-elements/` |
 | Reverb in production | — | — | **adjust**: the framework docs call `reverb:start` "for local development" and point production at Laravel Cloud. For a desktop app the local server *is* production; it binds `0.0.0.0:8080` by default — must set `REVERB_SERVER_HOST=127.0.0.1` (done here) and a free port. It is a second process to supervise, beside the HTTP server |
+
+## PTY terminal over websocket (Task 6, done before Task 5)
+
+Laravel Rust 0.2's HTTP layer has **no raw websocket routes** (Reverb speaks
+the Pusher protocol; handlers offer SSE event streams only). The PTY bridge is
+a plain `tokio-tungstenite` listener on `127.0.0.1:8782` beside the app
+(`spike:pty`, its own process here), `portable-pty` 0.9 for `bash -l`. Text
+frames are keystrokes; `\x01resize:COLS,ROWS` resizes. The page `/term` is
+xterm.js + fit addon.
+
+| Question | macOS | Linux | Answer |
+|---|---|---|---|
+| Typing a command (`cd /tmp && ls`), output back | observed (Chrome, xterm.js) | measured (scripted websocket client) | works |
+| Ctrl-C interrupts the foreground job | observed (Chrome) + measured (`sleep 20`, `^C`, `$?` = 130) | measured (`$?` = 130) | works |
+| Resize | measured (client: `stty size` → `20 50`, then `40 120`); xterm fit at load gave 138 cols | measured (`20 50`, `40 120`) | works. Resizing the Chrome window from the automation did not change the viewport, so the live window-resize path in the browser is **not verified** |
+| In a Tauri window | not verified | not verified | Task 5 |
+
+Adjust for the spec: the server gets a second listener (or the PTY bridge
+lives in the Reverb-side process); one origin for the page and two ports for
+websockets (Reverb, PTY). Lock both to loopback and check the `Origin`.

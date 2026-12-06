@@ -1,6 +1,7 @@
 mod inspire;
 mod emit;
 mod probe;
+mod pty;
 mod runs;
 
 use laravel::schedule::{self, Schedule};
