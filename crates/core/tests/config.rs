@@ -183,3 +183,17 @@ fn config_path_env_then_default() {
         PathBuf::from("/home/u/.config/ai-utils/config")
     );
 }
+
+/// `case "$PRECONDITION_TIMEOUT_SEC" in ''|*[!0-9]*|0) ...=30`: 0 would mean
+/// no limit. `00` also reads as 30 here (bash keeps it: a safe departure).
+#[test]
+fn precondition_timeout_is_never_unbounded() {
+    for v in ["0", "00", "", "abc", "-5", "1.5"] {
+        let c = parse(&format!("precondition_timeout_sec={v}\n"));
+        assert_eq!(c.precondition_timeout_sec(), 30, "{v:?}");
+    }
+    assert_eq!(
+        parse("precondition_timeout_sec=7\n").precondition_timeout_sec(),
+        7
+    );
+}

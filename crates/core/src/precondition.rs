@@ -86,6 +86,9 @@ struct Ran {
     output: Vec<u8>,
 }
 
+/// The timeout used when a caller passes 0: a check never runs unbounded.
+pub const DEFAULT_TIMEOUT_SEC: u64 = 30;
+
 /// Runs `bash -c line` in its own process group with stdin null and stdout
 /// and stderr on one pipe. The deadline covers the command and the read of
 /// its output: at the deadline the whole group is killed.
@@ -123,8 +126,8 @@ fn run_line(line: &str, wd: &Path, timeout_sec: u64) -> io::Result<Ran> {
         let _ = tx.send(());
     });
 
-    let deadline = (timeout_sec > 0).then(|| Instant::now() + Duration::from_secs(timeout_sec));
-    let expired = || deadline.is_some_and(|d| Instant::now() >= d);
+    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let expired = || Instant::now() >= deadline;
     let mut status = None;
     while status.is_none() && !expired() {
         status = child.try_wait()?;
@@ -142,10 +145,10 @@ fn run_line(line: &str, wd: &Path, timeout_sec: u64) -> io::Result<Ran> {
     };
     // Wait for the output to end (a background child may hold the pipe),
     // then kill whatever is left of the group.
-    let remaining = deadline.map_or(Duration::from_secs(3600), |d| {
-        d.saturating_duration_since(Instant::now())
-    });
-    if rx.recv_timeout(remaining).is_err() {
+    if rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .is_err()
+    {
         kill_group();
         let _ = rx.recv_timeout(Duration::from_millis(500));
     } else {
@@ -157,12 +160,17 @@ fn run_line(line: &str, wd: &Path, timeout_sec: u64) -> io::Result<Ran> {
 
 /// `precondition_check`: `Ok` when every command passes (or the section is
 /// absent). Commands run in the project's working directory, else `home`.
+/// A `timeout_sec` of 0 means [`DEFAULT_TIMEOUT_SEC`], never no limit.
 pub fn precondition_check(
     tree: &Tree,
     task: &Path,
     timeout_sec: u64,
     home: &Path,
 ) -> Result<(), Failure> {
+    let timeout_sec = match timeout_sec {
+        0 => DEFAULT_TIMEOUT_SEC,
+        n => n,
+    };
     let content = fs::read(task)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();

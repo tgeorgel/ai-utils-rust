@@ -77,6 +77,17 @@ fn quirk_exit_124_reads_as_timeout() {
     assert!(f.to_string().contains("exit: 124 (timed out after 5s)"));
 }
 
+/// A zero timeout means the default 30s, never no limit.
+#[test]
+fn zero_timeout_is_not_unbounded() {
+    let d = tempfile::tempdir().unwrap();
+    let t = Tree::new(d.path());
+    let p = task(&t, "a.md", "## Precondition\nexit 124\n");
+    let f = fail_of(precondition_check(&t, &p, 0, d.path()));
+    assert_eq!(f.timed_out_after, Some(30));
+    assert!(f.to_string().contains("exit: 124 (timed out after 30s)"));
+}
+
 #[test]
 fn background_child_does_not_hang() {
     let d = tempfile::tempdir().unwrap();

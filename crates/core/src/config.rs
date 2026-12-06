@@ -161,8 +161,13 @@ impl Config {
     pub fn test_timeout_min(&self) -> u64 {
         self.number("test_timeout_min", 20)
     }
+    /// `case ... in ''|*[!0-9]*|0) PRECONDITION_TIMEOUT_SEC=30`: never 0,
+    /// which would mean no limit. `00` also reads as 30 (bash keeps it).
     pub fn precondition_timeout_sec(&self) -> u64 {
-        self.number("precondition_timeout_sec", 30)
+        match self.number("precondition_timeout_sec", 30) {
+            0 => 30,
+            n => n,
+        }
     }
     /// Quirk: on only for exactly `1` (`[ "$REVIEW_PROPOSALS" = 1 ]`).
     pub fn review_proposals(&self) -> bool {
