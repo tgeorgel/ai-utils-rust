@@ -1,8 +1,11 @@
 //! Core library: Rust port of the ai-utils task pipeline.
 
 pub mod config;
+pub mod ctx;
 pub mod job;
 pub mod locks;
+pub mod notify;
+pub mod precondition;
 pub mod project;
 pub mod providers;
 pub mod queue;
