@@ -61,8 +61,11 @@ pub enum LoadError {
     Empty,
     #[error("load_provider: invalid runner name '{0}' (expected [a-z0-9_-]+)")]
     InvalidName(String),
-    #[error("load_provider: unknown runner '{0}'")]
-    Unknown(String),
+    #[error(
+        "load_provider: unknown runner '{runner}' (no providers/{runner}.sh under {})",
+        base.display()
+    )]
+    Unknown { runner: String, base: PathBuf },
     #[error(
         "load_provider: provider '{runner}' does not define {function} (broken provider, refusing to run)"
     )]
@@ -119,7 +122,9 @@ pub fn load_provider(
     };
     let file = dir.join(format!("{runner}.sh"));
     if !file.is_file() {
-        return Err(LoadError::Unknown(runner));
+        // bash prints `$base`, the parent of the providers directory.
+        let base = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        return Err(LoadError::Unknown { runner, base });
     }
     Ok(Box::new(shell::ShellProvider::load(runner, file, cfg)?))
 }

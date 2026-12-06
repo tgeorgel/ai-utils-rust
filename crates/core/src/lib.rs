@@ -5,6 +5,7 @@ pub mod ctx;
 pub mod job;
 pub mod locks;
 pub mod notify;
+pub mod picker;
 pub mod precondition;
 pub mod project;
 pub mod providers;

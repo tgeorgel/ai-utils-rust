@@ -22,7 +22,7 @@ fn name_normalised_and_validated() {
     assert!(matches!(load("../x"), Err(LoadError::InvalidName(n)) if n == "../x"));
     assert!(matches!(load(""), Err(LoadError::Empty)));
     assert!(matches!(load("  "), Err(LoadError::Empty)));
-    assert!(matches!(load("nope"), Err(LoadError::Unknown(n)) if n == "nope"));
+    assert!(matches!(load("nope"), Err(LoadError::Unknown { runner, .. }) if runner == "nope"));
 }
 
 #[test]
