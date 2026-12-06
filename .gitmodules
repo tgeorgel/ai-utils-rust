@@ -1,0 +1,3 @@
+[submodule "reference/ai-utils"]
+	path = reference/ai-utils
+	url = https://github.com/bluerocktel/ai-utils.git

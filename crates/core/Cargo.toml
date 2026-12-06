@@ -1,0 +1,8 @@
+[package]
+name = "ai-core"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+name = "ai_core"
+path = "src/lib.rs"

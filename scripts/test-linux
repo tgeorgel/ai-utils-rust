@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Run the workspace tests on Linux (GNU tools) in Docker, with the bash
+# reference differential tests enabled. Extra args go to `cargo test`.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+exec docker run --rm \
+  -v "$repo:$repo" -w "$repo" \
+  -v aiu-cargo-home:/cargo-home \
+  -e CARGO_HOME=/cargo-home \
+  -e CARGO_TARGET_DIR="$repo/target-linux" \
+  -e AIU_BASHREF=1 \
+  rust:1.99 bash -euc '
+    if ! awk --version 2>/dev/null | head -1 | grep -q "GNU Awk" || ! command -v flock >/dev/null; then
+      apt-get update -qq && apt-get install -y -qq gawk util-linux
+    fi
+    # Use the image toolchain rather than auto-installing the pinned one each run.
+    export RUSTUP_TOOLCHAIN="$(rustup toolchain list | head -1 | cut -d" " -f1)"
+    echo "toolchain: $RUSTUP_TOOLCHAIN"; cargo --version
+    awk --version | head -1
+    sed --version | head -1
+    bash --version | head -1
+    flock --version
+    cargo test --workspace "$@"
+  ' _ "$@"
