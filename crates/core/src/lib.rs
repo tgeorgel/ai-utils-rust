@@ -13,4 +13,5 @@ pub mod queue;
 pub mod sweep;
 pub mod taskfile;
 pub mod tree;
+pub mod unblock;
 pub mod worktree;
