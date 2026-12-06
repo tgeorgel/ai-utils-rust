@@ -640,3 +640,152 @@ fn verdict_log_failure_aborts_like_bash() {
     assert_eq!(b.rust.tree["run/t.md"], TASK_R1);
     assert!(!b.rust.tree.contains_key("done/<TS>_t.task.md"));
 }
+
+/// The grader cannot authenticate (same runner): exit 3.
+const GRADER_AUTH: Response = (0, None, "STUB-AUTH-FAIL");
+
+/// `DONE.md` is a directory on every other verdict: each stops at its log
+/// entry, before the marker, the stamp, the requeue, the move, the
+/// notification and the proposal.
+#[test]
+fn every_verdict_log_failure_aborts_like_bash() {
+    bashref_test!();
+    let timeout_task: &'static str =
+        "# t\n\n## Retries\n1\n\n## Test Command\nexit 124\n\n## Acceptance Criteria\n- it works\n";
+    for (name, task, responses) in [
+        ("grader_auth", TASK_R1, vec![WORK, GRADER_AUTH]),
+        ("test_timeout", timeout_task, vec![WORK]),
+        ("unsatisfiable", TASK_R1, vec![WORK, UNSAT]),
+        ("requeue", TASK_R0, vec![WORK, FAIL]),
+        ("spent", TASK_R3, vec![WORK, FAIL]),
+    ] {
+        let c = Case {
+            prepare: |fx| std::fs::create_dir_all(fx.tasks().join("DONE.md")).unwrap(),
+            ..case(task, responses)
+        };
+        let b = compare_abort(name, &c, "DONE.md: Is a directory");
+        let r = &b.rust;
+        assert!(r.tree.contains_key("run/t.md"), "{name}");
+        assert!(!r.tree["run/t.md"].contains("Awaiting-Eval"), "{name}");
+        assert!(
+            !r.tree.keys().any(|k| k.starts_with(".auth-cooldown")),
+            "{name}"
+        );
+        assert!(b.rust_proposals.is_empty(), "{name}");
+    }
+}
+
+/// `set_retries` cannot write `run/t.md.tmp` (a directory): bash stops
+/// after the feedback was appended, before the bump.
+#[test]
+fn set_retries_failure_aborts_like_bash() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join("run/t.md.tmp")).unwrap(),
+        ..case(TASK_R0, vec![WORK, FAIL])
+    };
+    let b = compare_abort("set_retries", &c, "Is a directory");
+    let task = &b.rust.tree["run/t.md"];
+    assert!(task.contains("## Evaluator Feedback (Attempt 1)"));
+    assert_eq!(retries_from_task(task), Some(0));
+    assert!(!b.rust.tree.contains_key("DONE.md"));
+}
+
+/// The requeue after a FAIL cannot move the task (`inbox/t.md/t.md` is a
+/// directory): bash stops after the log entry, before notifying.
+#[test]
+fn requeue_failure_after_grading_aborts_like_bash() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join("inbox/t.md/t.md")).unwrap(),
+        ..case(TASK_R0, vec![WORK, FAIL])
+    };
+    let b = compare_abort("requeue_after_grading", &c, "t.md");
+    assert!(b.rust.tree.contains_key("run/t.md"));
+    assert_eq!(last_status(&b.rust), "requeued (retry 1/3)");
+}
+
+/// A blank `eval_runner` (`' '`): `cooldown_path` fails inside bash's
+/// assignment and `set -e` stops before the grader runs.
+#[test]
+fn blank_eval_runner_aborts_before_grading() {
+    bashref_test!();
+    let c = Case {
+        config: "default_runner=alpha\nsuggest_enabled=0\neval_runner=' '\n",
+        ..case(TASK_R1, vec![WORK, PASS])
+    };
+    let mut b = sides(&c);
+    assert!(
+        matches!(b.outcome, RunOutcome::Aborted { .. }),
+        "{:?}",
+        b.outcome
+    );
+    assert!(b.rust.stderr.starts_with("ai-task: "), "{}", b.rust.stderr);
+    b.bash.stderr.clear();
+    b.rust.stderr.clear();
+    assert_eq!(b.rust, b.bash);
+    assert_eq!(b.rust.status, 1);
+    assert_eq!(b.rust.calls.len(), 1, "no grading call");
+    assert!(b.rust.tree.contains_key("run/t.md"));
+    assert!(!b.rust.tree.contains_key("DONE.md"));
+}
+
+/// The first FAIL on a task with no `## Retries`: the feedback is
+/// appended, then the section after it.
+#[test]
+fn fail_without_retries_section_appends_it_after_the_feedback() {
+    bashref_test!();
+    let task: &'static str = "# t\n\nDo it.\n\n## Acceptance Criteria\n- it works\n";
+    let b = compare("no_retries_section", &case(task, vec![WORK, FAIL]));
+    assert_eq!(b.outcome, RunOutcome::Requeued { retry: 1 });
+    assert_eq!(
+        b.rust.tree["inbox/t.md"],
+        format!("{task}\n## Evaluator Feedback (Attempt 1)\n\n{FAIL_REPORT}\n\n## Retries\n1\n")
+    );
+}
+
+/// `done/<ts>_t.task.md` is a plain directory: `mv` moves the task inside
+/// it, and the run completes.
+#[test]
+fn archive_into_a_directory_moves_inside() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| {
+            std::fs::create_dir_all(fx.tasks().join("done/2026-12-06_09-41_t.task.md")).unwrap()
+        },
+        ..case(TASK_R1, vec![WORK, PASS])
+    };
+    let b = compare("archive_into_directory", &c);
+    assert!(matches!(b.outcome, RunOutcome::Completed { .. }));
+    assert_eq!(b.rust.tree["done/<TS>_t.task.md/t.md"], TASK_R1);
+    assert_eq!(b.rust.notifications.len(), 1);
+}
+
+/// With split grading the strategy pass still runs on the executor, with
+/// the executor's model; the grader uses `eval_model`.
+#[test]
+fn strategy_runs_on_the_executor_under_split_grading() {
+    bashref_test!();
+    let c = Case {
+        config: "default_runner=alpha\nsuggest_enabled=0\neval_runner=beta\neval_model=small\ndefault_model=big\n",
+        prepare: install_beta,
+        ..case(
+            TASK_R1,
+            vec![
+                WORK,
+                FAIL,
+                (0, None, "## Retry Strategy (Attempt 2)\n- y\n"),
+            ],
+        )
+    };
+    let b = compare("split_strategy", &c);
+    assert_eq!(b.outcome, RunOutcome::Requeued { retry: 2 });
+    let calls = &b.rust.calls;
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].args[0], "stub-large");
+    assert_eq!(calls[1].args[0], "small");
+    assert_eq!(calls[2].args, ["stub-large", "", "2700"]);
+    assert!(
+        b.rust.tree["DONE.md"].contains("**Graded by:** beta\n**Status:** requeued (retry 2/3)\n")
+    );
+}

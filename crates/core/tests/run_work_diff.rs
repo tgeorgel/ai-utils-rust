@@ -553,5 +553,6 @@ fn lock_holder_is_a_separate_process() {
     let p = fx.tasks().join(".locks/demo.lock");
     assert!(lock_exclusive(&p, Duration::ZERO).is_err());
     drop(h);
-    assert!(lock_exclusive(&p, Duration::ZERO).is_ok());
+    // The group's `sleep` dies asynchronously after the kill: wait for it.
+    assert!(lock_exclusive(&p, Duration::from_secs(5)).is_ok());
 }
