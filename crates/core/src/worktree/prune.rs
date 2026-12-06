@@ -91,7 +91,7 @@ pub fn worktree_prune(
             if worktree_dirty(&path).is_some() {
                 continue;
             }
-            if worktree_remove(workdir, &slug, teardown, container, proj, err) {
+            if worktree_remove(workdir, &slug, teardown, container, proj, &[], err) {
                 pruned.push(slug);
             }
             continue;
@@ -99,7 +99,15 @@ pub fn worktree_prune(
         if std::fs::symlink_metadata(path.join(".git")).is_ok() {
             continue;
         }
-        worktree_teardown(&path, strip_slash(workdir), teardown, &cpath, proj, err);
+        worktree_teardown(
+            &path,
+            strip_slash(workdir),
+            teardown,
+            &cpath,
+            proj,
+            &[],
+            err,
+        );
         if rm_rf(&path) {
             pruned.push(slug);
         } else {
@@ -114,7 +122,7 @@ pub fn worktree_prune(
 
 /// `sed "s|^|<prefix>|"`: every line prefixed, a missing final newline
 /// kept missing.
-fn prefix_lines(buf: &[u8], prefix: &[u8]) -> Vec<u8> {
+pub(crate) fn prefix_lines(buf: &[u8], prefix: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(buf.len());
     for line in buf.split_inclusive(|&c| c == b'\n') {
         out.extend_from_slice(prefix);

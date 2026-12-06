@@ -112,3 +112,18 @@ pub fn call_envs(fx: &Fixture) -> Vec<String> {
         .map(|s| super::mask(&s, fx.root()))
         .collect()
 }
+
+/// Every commit of `branch` in `$HOME/repo`, newest first, as
+/// `git log --format=%T%n%B` prints them (full tree, whole message: the
+/// `AI-Task:` trailer included), then the files of its tip. Hash-free, so
+/// the twin fixtures compare equal. Empty when the branch does not exist.
+pub fn branch_commits(fx: &Fixture, branch: &str) -> String {
+    let repo = fx.root().join("repo");
+    let rev = format!("refs/heads/{branch}");
+    let mut s = git(&repo, &["log", "--format=%T%n%B", &rev, "--"]);
+    if !s.is_empty() {
+        s.push_str("# files\n");
+        s.push_str(&git(&repo, &["ls-tree", "-r", "--name-only", &rev]));
+    }
+    s
+}

@@ -394,9 +394,9 @@ fn refusal_reason_is_the_outcome() {
     assert!(side.calls.is_empty());
 }
 
-/// The suggester's agent call gets the exported variables too. (Landing,
-/// which bash runs before it, is not ported yet: only the call's
-/// environment is checked.)
+/// The suggester's agent call gets the exported variables too, after the
+/// landing removed the worktree they name (`run_landing_diff` compares it
+/// with bash).
 #[test]
 fn suggester_call_gets_env() {
     let c = Case {

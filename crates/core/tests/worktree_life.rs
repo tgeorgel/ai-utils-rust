@@ -256,7 +256,7 @@ fn case_5_dirty_commit() {
     );
     let msg = fx.root().join("msg");
     fs::write(&msg, "Add change\n\nbody\n").unwrap();
-    assert!(worktree_commit(&wt, &msg), "commit");
+    assert!(worktree_commit(&wt, &msg, &[]), "commit");
     assert_eq!(
         git_in(&repo, &["log", "-1", "--format=%s", "ai/alpha"]),
         "Add change"
@@ -265,7 +265,10 @@ fn case_5_dirty_commit() {
     assert!(!stat.contains("vendor"), "setup artefact committed: {stat}");
     assert_eq!(worktree_dirty(&wt), None, "clean after commit");
     assert_eq!(worktree_owner(&wt), "", "commit clears the owner");
-    assert!(worktree_commit(&wt, &msg), "nothing to commit is success");
+    assert!(
+        worktree_commit(&wt, &msg, &[]),
+        "nothing to commit is success"
+    );
     assert_eq!(
         git_in(&repo, &["rev-list", "--count", "main..ai/alpha"]),
         "1",
@@ -281,12 +284,12 @@ fn case_6_remove_recheckout() {
     fs::write(wt.join("file.txt"), "one\nchanged\n").unwrap();
     let msg = fx.root().join("msg");
     fs::write(&msg, "Add change\n").unwrap();
-    assert!(worktree_commit(&wt, &msg));
+    assert!(worktree_commit(&wt, &msg, &[]));
 
     fs::write(wt.join("new.txt"), "wip\n").unwrap();
     let mut err = Vec::new();
     assert!(
-        !worktree_remove(&repo, "alpha", "", "", "", &mut err),
+        !worktree_remove(&repo, "alpha", "", "", "", &[], &mut err),
         "dirty kept"
     );
     assert_eq!(
@@ -300,18 +303,18 @@ fn case_6_remove_recheckout() {
     fs::remove_file(wt.join("new.txt")).unwrap();
     let mut err = Vec::new();
     assert!(
-        worktree_remove(&repo, "alpha", "", "", "", &mut err),
+        worktree_remove(&repo, "alpha", "", "", "", &[], &mut err),
         "clean removed"
     );
     assert!(err.is_empty(), "{}", text(&err));
     assert!(!wt.exists());
     assert!(has_branch(&repo, "ai/alpha"), "branch kept");
     assert!(
-        worktree_remove(&repo, "alpha", "", "", "", &mut err),
+        worktree_remove(&repo, "alpha", "", "", "", &[], &mut err),
         "not registered: nothing to do"
     );
     assert!(
-        !worktree_remove(&repo, "@@@", "", "", "", &mut err),
+        !worktree_remove(&repo, "@@@", "", "", "", &[], &mut err),
         "bad slug"
     );
     let wt = ensure(&repo, "alpha");
@@ -398,13 +401,13 @@ fn case_12_claim_owner() {
     assert!(wb.join("step1.txt").is_file());
     let msg1 = fx.root().join("msg1");
     fs::write(&msg1, "Step 1\n").unwrap();
-    assert!(worktree_commit(&wb, &msg1));
+    assert!(worktree_commit(&wb, &msg1, &[]));
     assert_eq!(worktree_owner(&wb), "");
     worktree_claim(&wb, "step-2").expect("claim after the owner landed");
     fs::write(wb.join("step2.txt"), "step2\n").unwrap();
     let msg2 = fx.root().join("msg2");
     fs::write(&msg2, "Step 2\n").unwrap();
-    assert!(worktree_commit(&wb, &msg2));
+    assert!(worktree_commit(&wb, &msg2, &[]));
     assert_eq!(
         git_in(&repo, &["log", "--format=%s", "main..ai/my-refactor-brief"]),
         "Step 2\nStep 1"
@@ -476,6 +479,7 @@ fn case_10_teardown_a() {
         &td,
         "/srv/demo",
         "iso",
+        &[],
         &mut err
     ));
     assert_eq!(
@@ -496,6 +500,7 @@ fn case_10_teardown_a() {
         &td,
         "/srv/demo",
         "",
+        &[],
         &mut err
     ));
     assert!(
@@ -510,7 +515,15 @@ fn case_10_teardown_a() {
     // A dirty worktree is kept and its teardown not run.
     let dirty = ensure(&repo, "td-dirty");
     fs::write(dirty.join("td-uncommitted.txt"), "wip\n").unwrap();
-    assert!(!worktree_remove(&repo, "td-dirty", &td, "", "", &mut err));
+    assert!(!worktree_remove(
+        &repo,
+        "td-dirty",
+        &td,
+        "",
+        "",
+        &[],
+        &mut err
+    ));
     assert!(
         !lines().contains("td td-dirty "),
         "teardown ran on a dirty worktree"
@@ -530,6 +543,7 @@ fn case_10_teardown_b() {
         "echo trying; exit 7",
         "",
         "iso",
+        &[],
         &mut err
     ));
     assert!(!wt.exists(), "removed after a failing teardown");
@@ -543,7 +557,15 @@ fn case_10_teardown_b() {
     // No label: no "of project" part.
     let wt = ensure(&repo, "td-b2");
     let mut err = Vec::new();
-    assert!(worktree_remove(&repo, "td-b2", "exit 3", "", "", &mut err));
+    assert!(worktree_remove(
+        &repo,
+        "td-b2",
+        "exit 3",
+        "",
+        "",
+        &[],
+        &mut err
+    ));
     assert_eq!(
         text(&err),
         format!(
@@ -636,7 +658,7 @@ fn case_10_teardown_e() {
     mode(&wt.join("cache"), 0o555);
     let mut err = Vec::new();
     assert!(
-        !worktree_remove(&repo, "td-e", "", "", "", &mut err),
+        !worktree_remove(&repo, "td-e", "", "", "", &[], &mut err),
         "failed removal"
     );
     let prefix = format!("could not remove worktree {} (git exit ", wt.display());

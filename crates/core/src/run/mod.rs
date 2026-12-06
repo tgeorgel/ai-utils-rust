@@ -56,14 +56,24 @@ pub struct RunDeps<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOutcome {
-    Completed { grade_only: bool, agent_status: i32 },
-    Requeued { retry: u32 },
+    Completed {
+        grade_only: bool,
+        agent_status: i32,
+    },
+    Requeued {
+        retry: u32,
+    },
     Deferred(Deferral),
     NeedsReview(Review),
     NotFound,
     NoRunner,
     ProviderLoad(String),
-    Aborted { message: String },
+    /// A `set -e` stop; `status` is the failing command's exit status,
+    /// which bash exits with.
+    Aborted {
+        message: String,
+        status: u8,
+    },
 }
 
 /// A requeue that burns no retry.
@@ -137,6 +147,7 @@ pub enum Review {
 pub fn exit_code(o: &RunOutcome) -> u8 {
     match o {
         RunOutcome::Completed { .. } | RunOutcome::Requeued { .. } | RunOutcome::Deferred(_) => 0,
+        RunOutcome::Aborted { status, .. } => *status,
         _ => 1,
     }
 }
@@ -167,10 +178,15 @@ impl Drop for StateGuard {
 }
 
 /// `ai-task: <message>` on `err`, and the outcome: bash's `set -e` stops
-/// here, with the failing tool's own message.
+/// here, with the failing tool's own message, exit status 1.
 fn abort(err: &mut dyn Write, message: String) -> RunOutcome {
+    abort_status(err, message, 1)
+}
+
+/// [`abort`] where the failing command exits `status` (git's 128, awk's 2).
+fn abort_status(err: &mut dyn Write, message: String, status: u8) -> RunOutcome {
     let _ = writeln!(err, "ai-task: {message}");
-    RunOutcome::Aborted { message }
+    RunOutcome::Aborted { message, status }
 }
 
 /// An io error without Rust's ` (os error N)` suffix, like a tool prints it.

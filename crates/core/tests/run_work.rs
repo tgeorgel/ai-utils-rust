@@ -85,11 +85,18 @@ fn exit_codes() {
         RunOutcome::ProviderLoad("x".into()),
         RunOutcome::Aborted {
             message: "x".into(),
+            status: 1,
         },
     ];
     for o in one {
         assert_eq!(exit_code(&o), 1, "{o:?}");
     }
+    // A stop exits with the failing command's status, as bash's `set -e`.
+    let git = RunOutcome::Aborted {
+        message: "x".into(),
+        status: 128,
+    };
+    assert_eq!(exit_code(&git), 128);
 }
 
 const CONFIG: &str = "default_runner=alpha\nsuggest_enabled=0\n";

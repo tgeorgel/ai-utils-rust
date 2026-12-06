@@ -283,6 +283,7 @@ fn check_commit(t: &Twin, key: &str, msg: &str) {
             let ok = worktree_commit(
                 &at(repo, &format!("/.ai-worktrees/{key}")),
                 &fx.root().join("msg"),
+                &[],
             );
             status(ok, Vec::new())
         },
@@ -314,7 +315,7 @@ fn check_remove(t: &Twin, dir: &str, name: &str, td: Option<&str>, container: &s
         |fx, repo, _| {
             let td = td.map_or_else(|| read(fx, "td.sh"), str::to_owned);
             let mut err = Vec::new();
-            let ok = worktree_remove(&at(repo, dir), name, &td, container, proj, &mut err);
+            let ok = worktree_remove(&at(repo, dir), name, &td, container, proj, &[], &mut err);
             status(ok, err)
         },
     );
@@ -676,7 +677,7 @@ fn case_10_teardown_b() {
             |fx, repo, _| {
                 fs::create_dir_all(fx.root().join(key)).unwrap();
                 let mut err = Vec::new();
-                worktree_teardown(&at(&canon(fx), &format!("/{key}/")), &at(repo, "/"), "pwd; exit 2", "/c/", label, &mut err);
+                worktree_teardown(&at(&canon(fx), &format!("/{key}/")), &at(repo, "/"), "pwd; exit 2", "/c/", label, &[], &mut err);
                 (String::new(), text(&err), 0)
             },
         );

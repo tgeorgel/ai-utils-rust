@@ -1,14 +1,20 @@
 //! The tail of a run: the evaluation and what each verdict does to the task
-//! (`ai-task` l.990–1271). An isolated task is graded in its worktree;
-//! landing its work comes later.
+//! (`ai-task` l.990–1271). An isolated task is graded in its worktree, and
+//! a PASS lands its work on its branch (l.1197–1250).
 
-use super::{Deferral, Review, Run, RunOutcome, Step, abort, abort_io, io_text, temp_file, touch};
+use super::{
+    Deferral, Isolated, Review, Run, RunOutcome, Step, abort, abort_io, abort_status, io_text,
+    temp_file, touch,
+};
 use crate::eval::{EvalArgs, EvalCode, WorktreeInputs, evaluate};
 use crate::prompt::strategy_prompt;
 use crate::providers::RunRequest;
 use crate::suggest::generate;
 use crate::taskedit::set_awaiting_eval;
-use crate::taskfile::{retries_text_from_task, set_retries};
+use crate::taskfile::{retries_text_from_task, section_file, set_retries};
+use crate::worktree::{
+    active_task_keys, commit_message_from_report, prefix_lines, worktree_commit, worktree_remove,
+};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -268,8 +274,9 @@ impl Run<'_> {
         Ok(self.provider.json_text(json.path()))
     }
 
-    /// PASS (and nothing to grade): logged, follow-ups suggested, then
-    /// archived next to its report under the report's timestamp.
+    /// PASS (and nothing to grade): an isolated task's work landed, then
+    /// logged, follow-ups suggested, and archived next to its report under
+    /// the report's timestamp.
     #[allow(clippy::too_many_arguments)]
     fn passed(
         &self,
@@ -281,6 +288,10 @@ impl Run<'_> {
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) -> Step<RunOutcome> {
+        let note = match &self.iso {
+            Some(iso) => Some(self.land(iso, err)?),
+            None => None,
+        };
         let status = if grade_only {
             "completed (graded on a later pass; execution not repeated)".to_owned()
         } else if agent_status == 0 {
@@ -288,7 +299,16 @@ impl Run<'_> {
         } else {
             format!("completed with agent exit {agent_status} (eval PASS)")
         };
-        self.log_graded(&status, g.graded_by, Some(&self.result_file), err)?;
+        let e = super::log::entry(
+            (self.deps.now)(),
+            &self.task_name,
+            &self.runner,
+            g.graded_by,
+            note.as_deref(),
+            &status,
+            Some(&self.result_file),
+        );
+        self.append(&self.ctx.tree.done_log(), e.as_bytes(), err)?;
 
         // Before the archive: the suggester reads the task where it is.
         // `generate_suggestions || true`: it cannot change the outcome.
@@ -323,6 +343,138 @@ impl Run<'_> {
             grade_only,
             agent_status,
         })
+    }
+
+    /// Lands a passed isolated task (l.1197–1250): its work committed on
+    /// its branch, hooks not bypassed, then its worktree removed unless
+    /// another task of the brief is still in flight. Returns bash's
+    /// `WORKTREE_NOTE`, already appended to the result file as
+    /// `\n**Branch:** <note>\n`. A commit a hook refuses keeps the PASS:
+    /// the worktree is left as it is and a critical notification says
+    /// where. The teardown's and git's complaints go to `err`, each line
+    /// prefixed `ai-task: `.
+    fn land(&self, iso: &Isolated, err: &mut dyn Write) -> Step<String> {
+        let env = iso.env();
+        // `commit_message_from_report "$RESULT_FILE" > "$COMMIT_MSG"`: gawk
+        // skips a directory with a warning, and cannot open anything else
+        // it cannot read, which stops bash there.
+        let msg_file = temp_file(err)?;
+        let report = if self.result_file.is_dir() {
+            let _ = writeln!(
+                err,
+                "awk: warning: command line argument `{}' is a directory: skipped",
+                self.result_file.display()
+            );
+            Vec::new()
+        } else {
+            std::fs::read(&self.result_file).map_err(|e| {
+                abort_status(
+                    err,
+                    format!(
+                        "awk: fatal: cannot open file `{}' for reading: {}",
+                        self.result_file.display(),
+                        io_text(&e)
+                    ),
+                    2,
+                )
+            })?
+        };
+        let mut msg = commit_message_from_report(&report);
+        if msg.is_empty() {
+            msg = format!("ai-task: {}\n", self.task_name).into_bytes();
+        }
+        msg.extend_from_slice(format!("\nAI-Task: {}\n", self.task_name).as_bytes());
+        std::fs::write(msg_file.path(), &msg).map_err(|e| abort_io(err, msg_file.path(), &e))?;
+
+        let note = if worktree_commit(&iso.worktree, msg_file.path(), &env) {
+            // `WT_HEAD=$(git -C "$WORKTREE" rev-parse --short HEAD)`: a
+            // plain assignment, so its failure stops bash; git's stderr
+            // reaches the run's.
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&iso.worktree)
+                .args(["rev-parse", "--short", "HEAD"])
+                .envs(env.iter().map(|(k, v)| (k, v)))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| abort(err, format!("git: {}", io_text(&e))))?;
+            let _ = err.write_all(&out.stderr);
+            if !out.status.success() {
+                // bash exits with git's status; a signal reads as 128 + n.
+                let code = out.status.code().unwrap_or_else(|| {
+                    use std::os::unix::process::ExitStatusExt;
+                    128 + out.status.signal().unwrap_or(0)
+                });
+                return Err(abort_status(
+                    err,
+                    format!(
+                        "git rev-parse --short HEAD failed in {} (exit {code})",
+                        iso.worktree.display()
+                    ),
+                    u8::try_from(code).unwrap_or(1),
+                ));
+            }
+            let head = String::from_utf8_lossy(&out.stdout);
+            let head = head.trim_end_matches('\n');
+
+            // A brief's worktree stays while another of its tasks is in
+            // flight: the next one continues the same branch.
+            let siblings = active_task_keys(&self.ctx.tree, Some(self.task_file))
+                .iter()
+                .filter(|k| **k == iso.key)
+                .count();
+            let mut rm_err = Vec::new();
+            let note = if siblings > 0 {
+                format!(
+                    "{} at {head} (worktree kept for {siblings} more task(s) of the brief)",
+                    iso.branch
+                )
+            } else {
+                let project_file = self.ctx.tree.projects().join(format!("{}.md", iso.project));
+                let teardown = section_file(&project_file, "Worktree Teardown");
+                if worktree_remove(
+                    &iso.main_workdir,
+                    &iso.key,
+                    &teardown,
+                    &iso.container_path,
+                    &iso.project,
+                    &env,
+                    &mut rm_err,
+                ) {
+                    format!("{} at {head} (worktree removed)", iso.branch)
+                } else {
+                    format!(
+                        "{} at {head} (worktree kept: {})",
+                        iso.branch,
+                        iso.worktree.display()
+                    )
+                }
+            };
+            // `sed 's/^/ai-task: /' "$WT_RM_ERR" >&2`.
+            let _ = err.write_all(&prefix_lines(&rm_err, b"ai-task: "));
+            note
+        } else {
+            self.deps.notifier.critical(
+                &format!("ai-task [{}]: Commit Refused", self.runner),
+                &format!(
+                    "{} passed, but its commit on {} was refused. The work is in {}.",
+                    self.task_name,
+                    iso.branch,
+                    iso.worktree.display()
+                ),
+            );
+            format!(
+                "{} NOT COMMITTED (commit refused); the work is uncommitted in {}",
+                iso.branch,
+                iso.worktree.display()
+            )
+        };
+        self.append(
+            &self.result_file,
+            format!("\n**Branch:** {note}\n").as_bytes(),
+            err,
+        )?;
+        Ok(note)
     }
 
     /// `{ printf "\n---\n\n<heading>\n\n"; cat "$EVAL_OUTPUT"; } >> "$RESULT_FILE"`.

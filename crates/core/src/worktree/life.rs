@@ -70,6 +70,20 @@ fn git_cmd(dir: &Path, args: &[&str]) -> Command {
     c
 }
 
+/// `$(git -C <dir> <args> 2>/dev/null)` with `env` added: stdout on
+/// success.
+fn git_env(dir: &Path, args: &[&str], env: &[(String, String)]) -> Option<String> {
+    let out = git_cmd(dir, args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// `git -C <dir> <args> >&2`: both streams to `err`; true on success.
 fn git_to(dir: &Path, args: &[&str], err: &mut dyn Write) -> bool {
     let (rc, out) = merged(&mut git_cmd(dir, args));
@@ -274,15 +288,17 @@ pub fn worktree_hook_script(section: &str) -> Option<String> {
 }
 
 /// `worktree_run_hook` (l.1121): `timeout <limit> bash -e -c <script>` from
-/// inside `dir`, with `AI_MAIN_WORKDIR`, `AI_WORKTREE` and, when `cwt` is
-/// set, `AI_CONTAINER_WORKTREE`; its output to `err`. The script's status
-/// (124 on timeout).
+/// inside `dir`, with `env` (what the caller has exported), then
+/// `AI_MAIN_WORKDIR`, `AI_WORKTREE` and, when `cwt` is set,
+/// `AI_CONTAINER_WORKTREE` over it; its output to `err`. The script's
+/// status (124 on timeout).
 fn run_hook(
     dir: &Path,
     main: &Path,
     script: &str,
     limit: u64,
     cwt: &str,
+    env: &[(String, String)],
     err: &mut dyn Write,
 ) -> i32 {
     if !dir.is_dir() {
@@ -290,6 +306,7 @@ fn run_hook(
         return 1;
     }
     let mut c = Command::new("timeout");
+    c.envs(env.iter().map(|(k, v)| (k, v)));
     c.arg(limit.to_string())
         .args(["bash", "-e", "-c", script])
         .current_dir(dir)
@@ -364,7 +381,7 @@ pub fn worktree_setup(
     }
     if let Some(script) = worktree_hook_script(script) {
         let before = untracked(wt);
-        let rc = run_hook(wt, main, &script, limit_sec, "", err);
+        let rc = run_hook(wt, main, &script, limit_sec, "", &[], err);
         if rc != 0 {
             let _ = err.write_all(format!("worktree setup failed (exit {rc}) in ").as_bytes());
             let _ = err.write_all(bytes(wt));
@@ -398,13 +415,16 @@ pub fn worktree_setup(
 /// from inside `dir` with a 300 s limit (bash's
 /// `WORKTREE_TEARDOWN_TIMEOUT_SEC` override is not read), with
 /// `AI_CONTAINER_WORKTREE` = `<container>/.ai-worktrees/<basename dir>`
-/// when `container` is set. A failure is a warning on `err`, never a veto.
+/// when `container` is set. `env` is what the caller has exported (the
+/// run's `AI_*` variables at landing, nothing from the sweep). A failure is
+/// a warning on `err`, never a veto.
 pub fn worktree_teardown(
     dir: &Path,
     main: &Path,
     script: &str,
     container: &str,
     label: &str,
+    env: &[(String, String)],
     err: &mut dyn Write,
 ) {
     let container = container.strip_suffix('/').unwrap_or(container);
@@ -419,7 +439,7 @@ pub fn worktree_teardown(
             String::from_utf8_lossy(basename(dir))
         )
     };
-    let rc = run_hook(dir, main, &script, 300, &cwt, err);
+    let rc = run_hook(dir, main, &script, 300, &cwt, env, err);
     if rc != 0 {
         let of = if label.is_empty() {
             String::new()
@@ -451,11 +471,13 @@ pub fn worktree_container_path(workdir: &Path, container: &str) -> String {
 /// `worktree_commit` (l.1173): commits everything in `wt` but the setup
 /// artefacts, with the message in file `msg`, hooks not bypassed. Nothing
 /// to commit is success. Clears the owner on success. Git's output is
-/// dropped, as `ai-task` drops it.
-pub fn worktree_commit(wt: &Path, msg: &Path) -> bool {
+/// dropped, as `ai-task` drops it. Every git child, and so its hooks, gets
+/// `env`: what the caller has exported.
+pub fn worktree_commit(wt: &Path, msg: &Path, env: &[(String, String)]) -> bool {
     let Some(gitdir) = worktree_gitdir(wt) else {
         return false;
     };
+    let git = |dir: &Path, args: &[&str]| git_env(dir, args, env);
     if git(wt, &["add", "-A", ":/"]).is_none() {
         return false;
     }
@@ -484,14 +506,16 @@ pub fn worktree_commit(wt: &Path, msg: &Path) -> bool {
 
 /// `worktree_remove` (l.1250): removes task `name`'s worktree, keeping its
 /// branch. True when it is gone or was never registered. Refused (false)
-/// while it holds uncommitted work; otherwise the teardown runs first, and
-/// a removal git refuses is reported on `err` with git's message.
+/// while it holds uncommitted work; otherwise the teardown runs first (with
+/// `env`, what the caller has exported), and a removal git refuses is
+/// reported on `err` with git's message.
 pub fn worktree_remove(
     workdir: &Path,
     name: &str,
     teardown: &str,
     container: &str,
     proj: &str,
+    env: &[(String, String)],
     err: &mut dyn Write,
 ) -> bool {
     let Some(slug) = worktree_slug(name) else {
@@ -517,10 +541,12 @@ pub fn worktree_remove(
         teardown,
         &worktree_container_path(workdir, container),
         proj,
+        env,
         err,
     );
     let wt_s = wt.to_string_lossy();
     let out = git_cmd(&top, &["worktree", "remove", "--force", &wt_s])
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output();

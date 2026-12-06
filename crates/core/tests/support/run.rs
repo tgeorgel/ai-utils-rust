@@ -101,6 +101,18 @@ pub fn masked_tree(fx: &Fixture) -> BTreeMap<String, String> {
     out
 }
 
+/// The stub's recorded calls, their prompts `mask_sha`-ed too: the
+/// suggester's prompt quotes the result file, `**Branch:**` line included.
+pub fn masked_calls(fx: &Fixture) -> Vec<Call> {
+    calls(fx)
+        .into_iter()
+        .map(|c| Call {
+            prompt: mask_sha(&c.prompt),
+            ..c
+        })
+        .collect()
+}
+
 /// bash `ai-task --run <task> [--runner <flag>]`, once every process it
 /// started has exited.
 pub fn bash_side(fx: &Fixture, task: &Path, runner_flag: Option<&str>) -> Side {
@@ -126,7 +138,7 @@ pub fn bash_side_env(
         stderr: mask_sha(&out.stderr),
         status: out.status,
         tree: masked_tree(fx),
-        calls: calls(fx),
+        calls: masked_calls(fx),
         notifications: out.notifications,
     }
 }
@@ -160,7 +172,7 @@ pub fn rust_side(
         stderr: m(&err),
         status: i32::from(exit_code(&outcome)),
         tree: masked_tree(fx),
-        calls: calls(fx),
+        calls: masked_calls(fx),
         notifications: notifier.0.take().iter().map(|n| m(n.as_bytes())).collect(),
     };
     (side, outcome, proposals.0.take())

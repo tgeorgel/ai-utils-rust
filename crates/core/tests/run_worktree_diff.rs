@@ -6,10 +6,8 @@
 //! Each case builds twin fixtures with a git repository at `$HOME/repo`;
 //! stdout, stderr, exit status, the tree, the stub calls, the notifications,
 //! the git state and the environment each call saw must be equal once
-//! masked. Landing a passed task comes later (Task 6): the one case that
-//! passes (`grade_only_resume_grades_the_worktree`) compares its last run's
-//! grading only; every other case ends in a refusal, a deferral, an abort
-//! or a failure.
+//! masked. The one case that passes (`grade_only_resume_grades_the_worktree`)
+//! also lands its work; `run_landing_diff` covers the landing itself.
 #[macro_use]
 mod support;
 
@@ -18,7 +16,7 @@ use pretty_assertions::assert_eq;
 use std::path::PathBuf;
 use support::launcher::{Fixture, GIT_ENV};
 use support::run::{Case, Side, bash_side_env, case, rust_side, setup};
-use support::wtrun::{PROJECT, call_envs, git_state};
+use support::wtrun::{PROJECT, branch_commits, call_envs, git_state};
 
 const TASK: &str = "# t\n\n## Project\ndemo\n\n## Retries\n1\n\nEdit ~/repo/file.txt.\n";
 
@@ -847,12 +845,29 @@ stub_hook() { echo work > "$3/done.txt"; }
         rust1.git
     );
 
-    // Run 2: the grade-only resume, on both fixtures as run 1 left them.
-    // Landing a PASS comes with Task 6, so only the grading is compared:
-    // the calls, what each saw, and the verdict.
-    // TODO(Task 6): compare the whole side, the git state included.
+    // Run 2: the grade-only resume, on both fixtures as run 1 left them,
+    // then the landing: everything compared, the branch's commits too.
     let bash = bash_side_env(&bx, &requeued(&bx, &btask), None, &env);
     let (rust, outcome, _) = rust_side(&rx, &cfg, &requeued(&rx, &rtask), None, None);
+    let bash = (
+        All {
+            side: bash,
+            git: git_state(&bx),
+            envs: call_envs(&bx),
+        },
+        branch_commits(&bx, "ai/t"),
+    );
+    let rust = (
+        All {
+            side: rust,
+            git: git_state(&rx),
+            envs: call_envs(&rx),
+        },
+        branch_commits(&rx, "ai/t"),
+    );
+    assert_eq!(rust, bash, "grade_only_resume");
+    let (rust, commits) = rust;
+    let rust = rust.side;
     assert_eq!(
         outcome,
         RunOutcome::Completed {
@@ -860,9 +875,6 @@ stub_hook() { echo work > "$3/done.txt"; }
             agent_status: 0
         }
     );
-    assert_eq!(rust.status, bash.status);
-    assert_eq!(rust.calls, bash.calls);
-    assert_eq!(call_envs(&rx), call_envs(&bx));
     assert_eq!(rust.calls.len(), 3, "one work call in total");
     assert_eq!(
         rust.calls
@@ -886,19 +898,27 @@ stub_hook() { echo work > "$3/done.txt"; }
         "{}",
         rust.stdout
     );
-    for side in [&rust, &bash] {
-        assert!(
-            side.tree["DONE.md"]
-                .contains("**Status:** completed (graded on a later pass; execution not repeated)"),
-            "{}",
-            side.tree["DONE.md"]
-        );
-    }
-    // The main tree never had the work, and no other worktree was made.
+    // The landing: the work the first run left in the worktree is
+    // committed on ai/t with the fallback message and its trailer (the
+    // report suggests none), the note is in the report and on the entry,
+    // and the worktree is removed.
+    let note = "**Branch:** ai/t at <SHA> (worktree removed)";
+    assert!(
+        rust.tree["DONE.md"].ends_with(&format!(
+            "**Runner:** alpha\n**Graded by:** beta\n{note}\n**Status:** completed (graded on a later pass; execution not repeated)\n**Result:** `<TREE>/tasks/done/<TS>_t.md`\n\n"
+        )),
+        "{}",
+        rust.tree["DONE.md"]
+    );
+    assert!(rust.tree["done/<TS>_t.md"].ends_with(&format!("\n\n{note}\n")));
+    assert!(rust.tree.contains_key("done/<TS>_t.task.md"));
+    let tip = commits.split_once('\n').unwrap().1;
+    assert!(tip.starts_with("ai-task: t\n\nAI-Task: t\n\n"), "{commits}");
+    assert!(
+        commits.ends_with("# files\ndone.txt\nfile.txt\nsub/inner.txt\n"),
+        "{commits}"
+    );
+    // The main tree never had the work, and the worktree is gone.
     assert!(!rx.root().join("repo/done.txt").exists());
-    assert!(rx.root().join("repo/.ai-worktrees/t/done.txt").is_file());
-    let wts: Vec<_> = std::fs::read_dir(rx.root().join("repo/.ai-worktrees"))
-        .unwrap()
-        .collect();
-    assert_eq!(wts.len(), 1);
+    assert!(!rx.root().join("repo/.ai-worktrees/t").exists());
 }
