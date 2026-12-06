@@ -9,6 +9,7 @@ pub mod notify;
 pub mod picker;
 pub mod precondition;
 pub mod project;
+pub mod prompt;
 pub mod providers;
 pub mod queue;
 pub mod sweep;

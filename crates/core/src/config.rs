@@ -158,9 +158,6 @@ impl Config {
     pub fn project_lock_wait_min(&self) -> u64 {
         self.number("project_lock_wait_min", 60)
     }
-    pub fn test_timeout_min(&self) -> u64 {
-        self.number("test_timeout_min", 20)
-    }
     /// `${test_timeout_min:-20}` (ai-eval), as written: the minutes the
     /// timeout report prints.
     pub fn test_timeout_min_raw(&self) -> &str {

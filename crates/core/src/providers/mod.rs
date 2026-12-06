@@ -37,7 +37,8 @@ pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
     /// The CLI's exit status verbatim, including `124` on timeout.
     fn run(&self, req: &RunRequest) -> io::Result<i32>;
-    /// The response text; empty is normal.
+    /// The response text; empty is normal. Trailing newlines are stripped,
+    /// as bash's `$(ai_json_text …)` strips them.
     fn json_text(&self, capture: &Path) -> String;
     /// A `## Token Usage` fragment.
     fn usage_table(&self, capture: &Path) -> String;

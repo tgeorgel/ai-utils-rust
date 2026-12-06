@@ -22,7 +22,8 @@ fn defaults_when_missing() {
     assert_eq!(c.auth_cooldown_min(), 30);
     assert_eq!(c.task_timeout_min(), 45);
     assert_eq!(c.project_lock_wait_min(), 60);
-    assert_eq!(c.test_timeout_min(), 20);
+    assert_eq!(c.test_timeout_min_raw(), "20");
+    assert_eq!(c.test_timeout_sec(), 1200);
     assert_eq!(c.eval_timeout_min(), 45);
     assert_eq!(c.precondition_timeout_sec(), 30);
     assert!(c.review_proposals());

@@ -64,9 +64,10 @@ impl Provider for Stub {
         Ok(code)
     }
 
-    /// The capture as written: the stub does not parse JSON.
+    /// The capture as written, trailing newlines stripped: the stub does
+    /// not parse JSON.
     fn json_text(&self, capture: &Path) -> String {
-        read(capture)
+        read(capture).trim_end_matches('\n').to_owned()
     }
 
     fn usage_table(&self, _capture: &Path) -> String {

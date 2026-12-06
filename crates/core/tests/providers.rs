@@ -154,3 +154,11 @@ fn rust_stub_scripted() {
     assert_eq!(s.calls().len(), 3);
     assert_eq!(s.calls()[0].prompt, "do it");
 }
+
+#[test]
+fn stub_json_text_strips_trailing_newlines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let capture = tmp.path().join("out");
+    std::fs::write(&capture, "text\n\nmore\n\n\n").unwrap();
+    assert_eq!(Stub::default().json_text(&capture), "text\n\nmore");
+}
