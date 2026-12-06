@@ -17,84 +17,20 @@ mod support;
 
 use ai_core::locks::lock_exclusive;
 use ai_core::run::{Deferral, RunOutcome};
-use ai_core::taskfile::{retries_from_task, section};
 use pretty_assertions::assert_eq;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use support::launcher::Fixture;
-use support::run::{Side, bash_side, rust_side};
+use support::run::{Case, Side, assert_retries_unchanged, bash_side, case, rust_side, setup};
 
-const RUNNER: &str = "alpha";
-const CONFIG: &str = "default_runner=alpha\nsuggest_enabled=0\n";
 const TASK: &str = "# t\n\n## Retries\n1\n\nDo it.\n";
 const PROJECT_TASK: &str = "# t\n\n## Project\ndemo\n\n## Retries\n1\n\nDo it.\n";
-
-struct Case {
-    config: &'static str,
-    task: &'static str,
-    /// Leave the task in `inbox/` (a direct `--run`).
-    in_inbox: bool,
-    /// Run on this path under `tasks/` instead of the task file.
-    path: Option<&'static str>,
-    /// Responses `(rc, stderr, text)` for calls 1, 2, …
-    responses: Vec<(i32, Option<&'static str>, &'static str)>,
-    /// Project files `(name, body)`.
-    projects: &'static [(&'static str, &'static str)],
-    /// Appended to `script.sh`.
-    provider: &'static str,
-    prepare: fn(&Fixture),
-}
-
-fn case(task: &'static str, responses: Vec<(i32, Option<&'static str>, &'static str)>) -> Case {
-    Case {
-        config: CONFIG,
-        task,
-        in_inbox: false,
-        path: None,
-        responses,
-        projects: &[],
-        provider: "",
-        prepare: |_| {},
-    }
-}
 
 /// An agent killed with no output: the interrupted deferral.
 fn killed() -> Vec<(i32, Option<&'static str>, &'static str)> {
     vec![(137, None, "")]
-}
-
-fn setup(c: &Case) -> (Fixture, String, PathBuf) {
-    let fx = Fixture::new();
-    let cfg = fx.config(c.config);
-    fx.script_provider(RUNNER);
-    let provider_file = fx.root().join(format!("app/providers/{RUNNER}.sh"));
-    let mut text = std::fs::read_to_string(&provider_file).unwrap();
-    text.push_str(c.provider);
-    std::fs::write(&provider_file, text).unwrap();
-    for (n, (rc, err, text)) in c.responses.iter().enumerate() {
-        fx.respond(n + 1, *rc, *err, text);
-    }
-    let projects = fx.tasks().join("projects");
-    std::fs::create_dir_all(&projects).unwrap();
-    for (name, body) in c.projects {
-        std::fs::write(projects.join(format!("{name}.md")), body).unwrap();
-    }
-    let mut task = fx.task("t", c.task, 1_000);
-    if !c.in_inbox {
-        let run = fx.tasks().join("run");
-        std::fs::create_dir_all(&run).unwrap();
-        let dest = run.join("t.md");
-        std::fs::rename(&task, &dest).unwrap();
-        task = dest;
-    }
-    if let Some(p) = c.path {
-        task = fx.tasks().join(p);
-    }
-    (c.prepare)(&fx);
-    (fx, cfg, task)
 }
 
 /// Runs both sides and asserts they agree on everything.
@@ -155,17 +91,6 @@ fn sides(c: &Case, hold: Option<&str>) -> (Side, Side, RunOutcome, Fixture) {
         assert_retries_unchanged(&rust, c);
     }
     (bash, rust, outcome, rx)
-}
-
-/// `## Retries` of the task file wherever it now is, as it was written.
-fn assert_retries_unchanged(side: &Side, c: &Case) {
-    let file = ["inbox", "run", "review"]
-        .iter()
-        .flat_map(|d| [format!("{d}/t.md"), format!("{d}/t.md/t.md")])
-        .find_map(|p| side.tree.get(&p))
-        .expect("task file somewhere");
-    assert_eq!(section(file, "Retries"), section(c.task, "Retries"));
-    assert_eq!(retries_from_task(file), Some(1));
 }
 
 /// A `flock` process holding `.locks/<project>.lock`. Its `sleep` child

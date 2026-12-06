@@ -184,12 +184,18 @@ pub fn awaiting_eval_from_task_file(path: &Path) -> String {
 /// before the next heading. Quirk: `2\r` is not all digits, so a CRLF file
 /// has no count. A count too large for `u32` reads as `None`.
 pub fn retries_from_task(c: &str) -> Option<u32> {
+    retries_text_from_task(c)?.parse().ok()
+}
+
+/// The digits [`retries_from_task`] reads, as written (`007` stays `007`):
+/// bash compares and increments the text, not a number.
+pub fn retries_text_from_task(c: &str) -> Option<&str> {
     let mut found = false;
     for line in records(c) {
         if line.starts_with("## Retries") {
             found = true;
         } else if found && !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) {
-            return line.parse().ok();
+            return Some(line);
         } else if found && line.starts_with("##") {
             break;
         }

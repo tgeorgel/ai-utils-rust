@@ -121,3 +121,83 @@ pub fn rust_side(
     };
     (side, outcome, proposals.0.take())
 }
+
+/// The executor every run case uses.
+pub const RUNNER: &str = "alpha";
+pub const CONFIG: &str = "default_runner=alpha\nsuggest_enabled=0\n";
+
+/// One run case: the same setup builds the bash and the Rust fixture.
+pub struct Case {
+    pub config: &'static str,
+    pub task: &'static str,
+    /// Leave the task in `inbox/` (a direct `--run`).
+    pub in_inbox: bool,
+    /// Run on this path under `tasks/` instead of the task file.
+    pub path: Option<&'static str>,
+    /// Responses `(rc, stderr, text)` for calls 1, 2, …
+    pub responses: Vec<(i32, Option<&'static str>, &'static str)>,
+    /// Project files `(name, body)`.
+    pub projects: &'static [(&'static str, &'static str)],
+    /// Appended to `script.sh`.
+    pub provider: &'static str,
+    pub prepare: fn(&Fixture),
+}
+
+pub fn case(task: &'static str, responses: Vec<(i32, Option<&'static str>, &'static str)>) -> Case {
+    Case {
+        config: CONFIG,
+        task,
+        in_inbox: false,
+        path: None,
+        responses,
+        projects: &[],
+        provider: "",
+        prepare: |_| {},
+    }
+}
+
+/// A fixture for `c`: the `script.sh` provider as `RUNNER`, the scripted
+/// responses, the project files, and the task in `run/` unless the case
+/// says otherwise. Returns the fixture, the config text and the task path.
+pub fn setup(c: &Case) -> (Fixture, String, std::path::PathBuf) {
+    let fx = Fixture::new();
+    let cfg = fx.config(c.config);
+    fx.script_provider(RUNNER);
+    let provider_file = fx.root().join(format!("app/providers/{RUNNER}.sh"));
+    let mut text = std::fs::read_to_string(&provider_file).unwrap();
+    text.push_str(c.provider);
+    std::fs::write(&provider_file, text).unwrap();
+    for (n, (rc, err, text)) in c.responses.iter().enumerate() {
+        fx.respond(n + 1, *rc, *err, text);
+    }
+    let projects = fx.tasks().join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    for (name, body) in c.projects {
+        std::fs::write(projects.join(format!("{name}.md")), body).unwrap();
+    }
+    let mut task = fx.task("t", c.task, 1_000);
+    if !c.in_inbox {
+        let run = fx.tasks().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let dest = run.join("t.md");
+        std::fs::rename(&task, &dest).unwrap();
+        task = dest;
+    }
+    if let Some(p) = c.path {
+        task = fx.tasks().join(p);
+    }
+    (c.prepare)(&fx);
+    (fx, cfg, task)
+}
+
+/// `## Retries` of the task file wherever it now is, as `c` wrote it.
+pub fn assert_retries_unchanged(side: &Side, c: &Case) {
+    use ai_core::taskfile::{retries_from_task, section};
+    let file = ["inbox", "run", "review"]
+        .iter()
+        .flat_map(|d| [format!("{d}/t.md"), format!("{d}/t.md/t.md")])
+        .find_map(|p| side.tree.get(&p))
+        .expect("task file somewhere");
+    assert_eq!(section(file, "Retries"), section(c.task, "Retries"));
+    assert_eq!(retries_from_task(file), retries_from_task(c.task));
+}

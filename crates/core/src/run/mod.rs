@@ -1,6 +1,7 @@
 //! One task run (`ai-task --run FILE`, l.518 onwards).
 
 pub mod log;
+mod outcome;
 
 use crate::ctx::Ctx;
 use crate::locks::{LockError, lock_exclusive};
@@ -273,11 +274,22 @@ impl Run<'_> {
 
     /// A `DONE.md` block.
     fn log(&self, status: &str, result: Option<&Path>, err: &mut dyn Write) -> Step<()> {
+        self.log_graded(status, None, result, err)
+    }
+
+    /// A `DONE.md` block with its `**Graded by:**` line when given.
+    fn log_graded(
+        &self,
+        status: &str,
+        graded_by: Option<&str>,
+        result: Option<&Path>,
+        err: &mut dyn Write,
+    ) -> Step<()> {
         let e = entry(
             (self.deps.now)(),
             &self.task_name,
             &self.runner,
-            None,
+            graded_by,
             None,
             status,
             result,
@@ -405,18 +417,13 @@ impl Run<'_> {
             strip_awaiting_eval_section(self.task_file)
                 .map_err(|e| abort_io(err, self.task_file, &e))?;
             if grade_only {
-                return Ok(RunOutcome::Completed {
-                    grade_only: true,
-                    agent_status: 0,
-                });
+                // `STATUS=0`: set before the skipped work phase.
+                return self.grade(&model, 0, true, err);
             }
         }
 
         let agent_status = self.work(&project, &model, err)?;
-        Ok(RunOutcome::Completed {
-            grade_only: false,
-            agent_status,
-        })
+        self.grade(&model, agent_status, false, err)
     }
 
     /// `isolation_refuse`: logged, moved to `review/`, no retry burned.

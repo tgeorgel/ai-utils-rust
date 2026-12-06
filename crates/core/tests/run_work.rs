@@ -176,6 +176,55 @@ ai_run() { cp "$stub_dir/../tasks/run/t.state" "$stub_dir/state.seen"; script_ai
     assert_eq!(n.get(), 5);
 }
 
+/// The clock reads through grading, in bash order: the result file's name,
+/// `started=`, `**Started:**`, `**Finished:**`, then the `DONE.md` heading
+/// of the verdict. The archive reuses the first read (`TIMESTAMP`).
+#[test]
+fn clock_read_at_every_date_call_through_grading() {
+    let (fx, cfg, task) = fixture("# t\n", "");
+    fx.respond(1, 0, None, "done\n");
+    let n = Cell::new(0i64);
+    let now = || {
+        let t = fixed_now() + Minutes::minutes(n.get());
+        n.set(n.get() + 1);
+        t
+    };
+    let (o, _, _) = run_with(&fx, &cfg, &task, &now);
+    assert!(matches!(o, RunOutcome::Completed { .. }), "{o:?}");
+    let done = fx.tasks().join("done");
+    let result = std::fs::read_to_string(done.join("2026-12-06_09-41_t.md")).unwrap();
+    assert!(
+        result.contains("**Started:** 2026-12-06 09:43\n"),
+        "{result}"
+    );
+    assert!(
+        result.ends_with("**Finished:** 2026-12-06 09:44\n"),
+        "{result}"
+    );
+    let log = std::fs::read_to_string(fx.tasks().join("DONE.md")).unwrap();
+    assert!(log.starts_with("## 2026-12-06 09:45 - t\n"), "{log}");
+    assert!(done.join("2026-12-06_09-41_t.task.md").is_file());
+    assert_eq!(n.get(), 5);
+
+    // A grade-only resume: the name read, `started=`, `**Re-graded:**`,
+    // then the verdict's heading.
+    let (fx, cfg, task) = fixture("# t\n\n## Awaiting-Eval\n2026-01-02_03-04_t.md\n", "");
+    let done = fx.tasks().join("done");
+    std::fs::create_dir_all(&done).unwrap();
+    std::fs::write(done.join("2026-01-02_03-04_t.md"), "# t\n").unwrap();
+    n.set(0);
+    let (o, _, _) = run_with(&fx, &cfg, &task, &now);
+    assert!(matches!(o, RunOutcome::Completed { .. }), "{o:?}");
+    let report = std::fs::read_to_string(done.join("2026-01-02_03-04_t.md")).unwrap();
+    assert!(
+        report.contains("**Re-graded:** 2026-12-06 09:43 "),
+        "{report}"
+    );
+    let log = std::fs::read_to_string(fx.tasks().join("DONE.md")).unwrap();
+    assert!(log.starts_with("## 2026-12-06 09:44 - t\n"), "{log}");
+    assert_eq!(n.get(), 4);
+}
+
 /// An unreadable task file: bash's `PROJECT=$(project_from_task …)` fails
 /// (awk cannot open it) and `set -e` stops the run there, after the state
 /// file was written. Needs a non-root user: root reads it anyway.
@@ -301,8 +350,8 @@ fn spawn_retrying(cmd: &mut std::process::Command) -> std::process::Child {
 
 /// A grade-only resume: the report named by `## Awaiting-Eval` exists, so
 /// the work phase is skipped. The report gets the `Re-graded` note, the
-/// section is stripped, and the provider is not called. (The report's
-/// timestamp is kept on the run for Task 6's archive.)
+/// section is stripped, and the provider is not called. With nothing to
+/// grade it passes, and the task is archived under the report's timestamp.
 #[test]
 fn grade_only_resume_skips_the_work_phase() {
     let (fx, cfg, task) = fixture(
@@ -333,16 +382,21 @@ fn grade_only_resume_skips_the_work_phase() {
         std::fs::read_to_string(&report).unwrap(),
         "# t\n\nold report\n\n---\n\n**Re-graded:** 2026-12-06 09:41 — execution was not repeated (grading had been deferred).\n"
     );
+    assert!(!task.exists());
     assert_eq!(
-        std::fs::read_to_string(&task).unwrap(),
+        std::fs::read_to_string(done.join("2026-01-02_03-04_t.task.md")).unwrap(),
         "# t\n\n## Notes\nx\n"
     );
     assert!(fx.calls().is_empty());
-    let names: Vec<_> = std::fs::read_dir(&done)
+    let mut names: Vec<_> = std::fs::read_dir(&done)
         .unwrap()
-        .map(|e| e.unwrap().file_name())
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names.len(), 1, "{names:?}");
+    names.sort();
+    assert_eq!(
+        names,
+        ["2026-01-02_03-04_t.md", "2026-01-02_03-04_t.task.md"]
+    );
     assert!(!fx.tasks().join("run/t.state").exists());
 }
 
