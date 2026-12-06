@@ -5,7 +5,7 @@ mod support;
 
 use std::path::Path;
 
-use support::launcher::Fixture;
+use support::launcher::{Fixture, output_retrying};
 
 #[test]
 fn bash_dry_run_on_empty_inbox() {
@@ -52,30 +52,20 @@ fn snapshot_and_clone_tree_agree() {
 fn date_shim_fixes_the_clock() {
     bashref_test!();
     let fx = Fixture::new();
-    let out = std::process::Command::new(fx.root().join("bin/date"))
-        .arg("+%Y-%m-%d_%H-%M %s")
-        .env("TZ", "UTC")
-        .env(
+    let date = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(fx.root().join("bin/date"));
+        cmd.args(args).env("TZ", "UTC").env(
             "AIU_FIXED_EPOCH",
             support::launcher::FIXED_EPOCH.to_string(),
-        )
-        .output()
-        .unwrap();
+        );
+        String::from_utf8_lossy(&output_retrying(&mut cmd).stdout).into_owned()
+    };
     assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
+        date(&["+%Y-%m-%d_%H-%M %s"]),
         "2026-12-06_09-41 1796550060\n"
     );
     // A call naming its own date is not overridden.
-    let out = std::process::Command::new(fx.root().join("bin/date"))
-        .args(["-d", "@0", "+%Y"])
-        .env("TZ", "UTC")
-        .env(
-            "AIU_FIXED_EPOCH",
-            support::launcher::FIXED_EPOCH.to_string(),
-        )
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "1970\n");
+    assert_eq!(date(&["-d", "@0", "+%Y"]), "1970\n");
 }
 
 #[test]

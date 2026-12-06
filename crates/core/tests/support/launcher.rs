@@ -268,7 +268,7 @@ impl Fixture {
 /// `cmd.output()`, retried on ETXTBSY: another test thread may have forked
 /// while one of our executables was still open for writing, and the child
 /// holds that descriptor until it execs.
-fn output_retrying(cmd: &mut Command) -> std::process::Output {
+pub fn output_retrying(cmd: &mut Command) -> std::process::Output {
     const ETXTBSY: i32 = 26;
     let mut tries = 0;
     loop {
