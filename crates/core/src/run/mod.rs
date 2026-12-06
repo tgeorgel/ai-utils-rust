@@ -9,7 +9,7 @@ use crate::picker::{providers_dir, resolve_runner, session_name};
 use crate::project::{Isolation, canonical_project, project_isolation};
 use crate::prompt::{report_body, report_footer, report_header, work_prompt};
 use crate::providers::{Provider, RunRequest, load_provider};
-use crate::queue::task_name;
+use crate::queue::{self, task_name};
 use crate::sweep::{claim_move, write_run_state};
 use crate::taskedit::{append, strip_awaiting_eval_section};
 use crate::taskfile::{awaiting_eval_from_task, model_from_task, project_from_task};
@@ -143,13 +143,27 @@ fn realpath_m(p: &Path) -> PathBuf {
     }
 }
 
-/// `touch`: created when missing, its mtime set to now.
+/// `touch`: created when missing, its mtime set to now. An existing
+/// directory is touched too.
 fn touch(path: &Path) -> io::Result<()> {
-    std::fs::OpenOptions::new()
+    let file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)?
-        .set_modified(SystemTime::now())
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(_) if path.is_dir() => std::fs::File::open(path)?,
+        Err(e) => return Err(e),
+    };
+    file.set_modified(SystemTime::now())
+}
+
+/// `mv src dest`: into `dest` when it is a directory.
+fn mv(src: &Path, dest: &Path) -> io::Result<()> {
+    match (dest.is_dir(), src.file_name()) {
+        (true, Some(name)) => claim_move(src, &dest.join(name)),
+        _ => claim_move(src, dest),
+    }
 }
 
 /// Runs one task.
@@ -184,6 +198,9 @@ pub fn run(
     };
 
     let tree = &ctx.tree;
+    // `mkdir -p` creates every argument it can, then fails on the first
+    // that it could not; bash stops before its EXIT trap exists.
+    let mut failed = None;
     for dir in [
         tree.done(),
         tree.review(),
@@ -192,8 +209,11 @@ pub fn run(
         tree.locks(),
     ] {
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            return abort_io(err, &dir, &e);
+            failed.get_or_insert((dir, e));
         }
+    }
+    if let Some((dir, e)) = failed {
+        return abort_io(err, &dir, &e);
     }
 
     // Whatever happens below, the in-flight marker does not outlive the run.
@@ -207,12 +227,13 @@ pub fn run(
     );
 
     let result_file = tree.done().join(format!("{timestamp}_{task_name}.md"));
-    let r = Run {
+    let mut r = Run {
         ctx,
         deps,
         task_file,
         task_name,
         runner,
+        timestamp,
         result_file,
         provider,
     };
@@ -228,6 +249,11 @@ struct Run<'a> {
     task_file: &'a Path,
     task_name: String,
     runner: String,
+    /// `TIMESTAMP`: the result file's and the archived pair's prefix. A
+    /// grade-only resume takes its report's.
+    timestamp: String,
+    /// `RESULT_FILE`: `done/<timestamp>_<task>.md`, or the report a
+    /// grade-only resume grades.
     result_file: PathBuf,
     provider: Box<dyn Provider>,
 }
@@ -273,10 +299,10 @@ impl Run<'_> {
         if std::fs::canonicalize(self.task_file).ok() == Some(realpath_m(&dest)) {
             return Ok(());
         }
-        claim_move(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))
+        mv(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))
     }
 
-    fn go(&self, out: &mut dyn Write, err: &mut dyn Write) -> Step<RunOutcome> {
+    fn go(&mut self, out: &mut dyn Write, err: &mut dyn Write) -> Step<RunOutcome> {
         let tree = &self.ctx.tree;
         // bash reads the task with awk here; an unreadable file stops it.
         let content = std::fs::read(self.task_file)
@@ -346,6 +372,13 @@ impl Run<'_> {
             let path = tree.done().join(base);
             let grade_only = path.is_file();
             if grade_only {
+                // The original report's timestamp, so the archived pair
+                // keeps matching names (`${AWAITING_BASE%_$TASK_NAME}`).
+                let stem = queue::task_name(&path);
+                if let Some(ts) = stem.strip_suffix(&format!("_{}", self.task_name)) {
+                    self.timestamp = ts.to_owned();
+                }
+                self.result_file = path.clone();
                 let _ = writeln!(
                     out,
                     "Grade-only resume: report already exists, skipping execution ({})",
@@ -397,7 +430,7 @@ impl Run<'_> {
             .tree
             .review()
             .join(format!("{}.md", self.task_name));
-        claim_move(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))?;
+        mv(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))?;
         self.deps.notifier.critical(
             &format!("ai-task [{}]: Worktree Misconfigured", self.runner),
             &format!(

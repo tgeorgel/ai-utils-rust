@@ -222,13 +222,11 @@ ai_run() { : > "$stub_dir/started"; sleep 20; }
         for group in [false, true] {
             let what = format!("{sig:?} group={group}");
             let (fx, _, task) = fixture("# t\n", sleeper);
-            let mut child = fx
-                .command("ai-task", &["--run", task.to_str().unwrap()], &[])
-                .process_group(0)
+            let mut cmd = fx.command("ai-task", &["--run", task.to_str().unwrap()], &[]);
+            cmd.process_group(0)
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
+                .stderr(std::process::Stdio::null());
+            let mut child = spawn_retrying(&mut cmd);
             let pid = rustix::process::Pid::from_child(&child);
             let started = fx.root().join("script/started");
             let t0 = Instant::now();
@@ -284,4 +282,66 @@ fn live_members(pgid: i32) -> usize {
             f.len() > 2 && f[0] != "Z" && f[2] == pgid.to_string()
         })
         .count()
+}
+
+/// `cmd.spawn()`, retried on ETXTBSY like `launcher::output_retrying`.
+fn spawn_retrying(cmd: &mut std::process::Command) -> std::process::Child {
+    const ETXTBSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => return r.expect("spawn ai-task"),
+        }
+    }
+}
+
+/// A grade-only resume: the report named by `## Awaiting-Eval` exists, so
+/// the work phase is skipped. The report gets the `Re-graded` note, the
+/// section is stripped, and the provider is not called. (The report's
+/// timestamp is kept on the run for Task 6's archive.)
+#[test]
+fn grade_only_resume_skips_the_work_phase() {
+    let (fx, cfg, task) = fixture(
+        "# t\n\n## Awaiting-Eval\n2026-01-02_03-04_t.md\n\n## Notes\nx\n",
+        "",
+    );
+    let done = fx.tasks().join("done");
+    std::fs::create_dir_all(&done).unwrap();
+    let report = done.join("2026-01-02_03-04_t.md");
+    std::fs::write(&report, "# t\n\nold report\n").unwrap();
+    let (o, out, err) = run_with(&fx, &cfg, &task, &fixed_now);
+    assert_eq!(
+        o,
+        RunOutcome::Completed {
+            grade_only: true,
+            agent_status: 0
+        }
+    );
+    assert_eq!(
+        out,
+        format!(
+            "Grade-only resume: report already exists, skipping execution ({})\n",
+            report.display()
+        )
+    );
+    assert_eq!(err, "");
+    assert_eq!(
+        std::fs::read_to_string(&report).unwrap(),
+        "# t\n\nold report\n\n---\n\n**Re-graded:** 2026-12-06 09:41 — execution was not repeated (grading had been deferred).\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&task).unwrap(),
+        "# t\n\n## Notes\nx\n"
+    );
+    assert!(fx.calls().is_empty());
+    let names: Vec<_> = std::fs::read_dir(&done)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(!fx.tasks().join("run/t.state").exists());
 }

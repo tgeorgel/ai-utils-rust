@@ -104,6 +104,39 @@ fn compare(name: &str, c: &Case) -> (Side, RunOutcome, Fixture) {
     (rust, outcome, rx)
 }
 
+/// Both sides stop where bash's `set -e` stops: everything is equal but
+/// stderr, which is each side's own diagnostic (bash's names its line);
+/// both name `needle`.
+fn compare_abort(name: &str, c: &Case, needle: &str) -> (Side, Fixture) {
+    let (mut bash, mut rust, outcome, rx) = sides(c, None);
+    assert!(
+        bash.stderr.contains(needle),
+        "{name}: bash: {}",
+        bash.stderr
+    );
+    assert!(
+        rust.stderr.contains(needle),
+        "{name}: rust: {}",
+        rust.stderr
+    );
+    assert!(
+        rust.stderr.starts_with("ai-task: "),
+        "{name}: {}",
+        rust.stderr
+    );
+    bash.stderr.clear();
+    rust.stderr.clear();
+    assert_eq!(rust, bash, "{name}");
+    assert!(
+        matches!(outcome, RunOutcome::Aborted { .. }),
+        "{name}: {outcome:?}"
+    );
+    assert_eq!(rust.status, 1, "{name}");
+    assert!(rust.calls.len() <= 1, "{name}");
+    assert!(rust.notifications.is_empty(), "{name}");
+    (rust, rx)
+}
+
 fn sides(c: &Case, hold: Option<&str>) -> (Side, Side, RunOutcome, Fixture) {
     let (bx, _, btask) = setup(c);
     let holder = hold.map(|p| Holder::new(&bx, p));
@@ -115,14 +148,21 @@ fn sides(c: &Case, hold: Option<&str>) -> (Side, Side, RunOutcome, Fixture) {
     let (rust, outcome, proposals) = rust_side(&rx, &cfg, &rtask, None, None);
     drop(holder);
     assert!(proposals.is_empty());
+    if matches!(
+        outcome,
+        RunOutcome::Deferred(_) | RunOutcome::NeedsReview(_)
+    ) {
+        assert_retries_unchanged(&rust, c);
+    }
     (bash, rust, outcome, rx)
 }
 
 /// `## Retries` of the task file wherever it now is, as it was written.
 fn assert_retries_unchanged(side: &Side, c: &Case) {
-    let file = ["inbox/t.md", "run/t.md", "review/t.md"]
+    let file = ["inbox", "run", "review"]
         .iter()
-        .find_map(|p| side.tree.get(*p))
+        .flat_map(|d| [format!("{d}/t.md"), format!("{d}/t.md/t.md")])
+        .find_map(|p| side.tree.get(&p))
         .expect("task file somewhere");
     assert_eq!(section(file, "Retries"), section(c.task, "Retries"));
     assert_eq!(retries_from_task(file), Some(1));
@@ -471,6 +511,111 @@ fn log_append_failure_aborts_like_bash() {
     assert!(!rust.tree.contains_key(".auth-cooldown-alpha"));
     assert!(rust.notifications.is_empty());
     assert!(rust.tree["done/<TS>_t.md"].contains("**Deferred:** <TS>"));
+}
+
+/// `mkdir -p` fails on `done` (a file) and bash stops before setting its
+/// EXIT trap: a state file already there survives on both sides.
+#[test]
+fn mkdir_failure_aborts_before_the_trap() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| {
+            std::fs::write(fx.tasks().join("done"), "").unwrap();
+            std::fs::write(fx.tasks().join("run/t.state"), "stale\n").unwrap();
+        },
+        ..case(TASK, killed())
+    };
+    let (rust, _) = compare_abort("mkdir_failure", &c, "File exists");
+    assert_eq!(rust.tree["run/t.state"], "stale\n");
+    assert!(rust.calls.is_empty());
+}
+
+/// The report header cannot be written (`done/<ts>_t.md` is a directory).
+#[test]
+fn header_write_failure_aborts() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| {
+            std::fs::create_dir_all(fx.tasks().join("done/2026-12-06_09-41_t.md")).unwrap()
+        },
+        ..case(TASK, killed())
+    };
+    let (rust, _) = compare_abort("header_write", &c, "Is a directory");
+    assert!(rust.calls.is_empty());
+    assert!(rust.tree.contains_key("run/t.md"));
+    assert!(!rust.tree.contains_key("run/t.state"));
+}
+
+/// The cooldown marker is a directory: `rm -f` on it fails after a
+/// non-auth result.
+#[test]
+fn cooldown_removal_failure_aborts() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join(".auth-cooldown-alpha")).unwrap(),
+        ..case(TASK, killed())
+    };
+    let (rust, _) = compare_abort("cooldown_removal", &c, ".auth-cooldown-alpha");
+    assert_eq!(rust.calls.len(), 1);
+    assert!(rust.tree.contains_key("run/t.md"));
+    assert!(!rust.tree.contains_key("DONE.md"));
+}
+
+/// The same marker directory on an auth failure: `touch` succeeds on a
+/// directory, so the deferral completes.
+#[test]
+fn cooldown_directory_touched_on_auth_failure() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join(".auth-cooldown-alpha")).unwrap(),
+        ..case(TASK, vec![(1, None, "STUB-AUTH-FAIL")])
+    };
+    let (_, outcome, _) = compare("cooldown_directory_auth", &c);
+    assert_eq!(outcome, RunOutcome::Deferred(Deferral::AuthFailure));
+}
+
+/// `inbox/t.md` is a directory: bash's `mv` moves the task into it.
+#[test]
+fn requeue_into_a_directory_moves_inside() {
+    bashref_test!();
+    let c = Case {
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join("inbox/t.md")).unwrap(),
+        ..case(TASK, killed())
+    };
+    let (rust, outcome, _) = compare("requeue_into_directory", &c);
+    assert_eq!(
+        outcome,
+        RunOutcome::Deferred(Deferral::Interrupted { status: 137 })
+    );
+    assert!(rust.tree.contains_key("inbox/t.md/t.md"));
+}
+
+/// `review/t.md` is a directory: the refusal's `mv` moves the task into it.
+#[test]
+fn refuse_into_a_directory_moves_inside() {
+    bashref_test!();
+    let c = Case {
+        projects: &[("demo", "# demo\n\n## Isolation\nbogus\n")],
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join("review/t.md")).unwrap(),
+        ..case(PROJECT_TASK, killed())
+    };
+    let (rust, _, _) = compare("refuse_into_directory", &c);
+    assert!(rust.tree.contains_key("review/t.md/t.md"));
+}
+
+/// The project lock file is a directory: bash's `exec 9>` fails and the
+/// shell exits.
+#[test]
+fn lock_open_failure_aborts() {
+    bashref_test!();
+    let c = Case {
+        projects: &[("demo", "# demo\n")],
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join(".locks/demo.lock")).unwrap(),
+        ..case(PROJECT_TASK, killed())
+    };
+    let (rust, _) = compare_abort("lock_open", &c, "demo.lock");
+    assert!(rust.calls.is_empty());
+    assert!(!rust.tree.contains_key("run/t.state"));
 }
 
 #[test]
