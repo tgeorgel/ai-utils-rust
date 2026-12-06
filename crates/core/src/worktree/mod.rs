@@ -2,10 +2,11 @@
 //! whose brief's shared worktree is held, dirty, by a sibling task, and the
 //! base and branch helpers (`task_base_branch`, `branch_unmerged`,
 //! `worktree_base_ref`, `branch_base*`, `worktree_action`,
-//! `active_task_keys`). Creating and removing worktrees is not here.
+//! `active_task_keys`), the path rewrite and the commit message. Creating,
+//! claiming, landing and removing worktrees is in `life`, pruning in `prune`.
 //!
-//! Every git call is `git -C <dir> ...` with stdin null and stderr discarded;
-//! nothing here reads the process working directory.
+//! Every git call is `git -C <dir> ...` with stdin null; nothing here reads
+//! the process working directory.
 
 use crate::project::{
     Isolation, canonical_project, project_isolation, project_working_dir_with_home,
@@ -17,6 +18,12 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+mod life;
+mod prune;
+
+pub use life::*;
+pub use prune::*;
 
 pub const WORKTREE_DIRNAME: &str = ".ai-worktrees";
 
