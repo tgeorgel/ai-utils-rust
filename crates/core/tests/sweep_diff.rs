@@ -12,12 +12,13 @@ use ai_core::notify::Notifier;
 use ai_core::picker::Sessions;
 use ai_core::sweep::*;
 use ai_core::tree::Tree;
+use ai_core::worktree::prune_isolated_worktrees;
 use chrono::{Local, NaiveDateTime};
 use pretty_assertions::assert_eq;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -338,12 +339,11 @@ fn run_rust(fx: &Fixture, sc: &Scenario) -> (BashRun, Option<Claimed>) {
     let sessions = ActiveSession(sc.active_session.map(str::to_owned));
     let notifier = LogNotifier::default();
     let spawner = RecordingSpawner::default();
-    let prune = |_: &mut dyn Write| {};
     let deps = SweepDeps {
         sessions: &sessions,
         notifier: &notifier,
         spawner: &spawner,
-        prune: &prune,
+        prune: &prune_isolated_worktrees,
         now,
         lock_wait: Duration::from_secs(30),
     };

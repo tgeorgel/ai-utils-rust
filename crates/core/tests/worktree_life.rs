@@ -781,3 +781,23 @@ fn prune_isolated_worktrees_without_projects() {
     assert!(out.is_empty() && err.is_empty());
     assert!(!ctx.tree.locks().exists(), "no lock dir without projects/");
 }
+
+/// `ai-task --prune-worktrees` (l.505): the pruned lines, or one line
+/// saying there was nothing; status 0 either way, stderr as prune's.
+#[test]
+fn prune_command_prints_or_says_nothing() {
+    let fx = Fixture::new();
+    let (ctx, _repos) = prune_projects(&fx);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(prune_command(&ctx, &mut out, &mut err), 0);
+    assert_eq!(
+        text(&out),
+        "ai-task: pruned worktree iso-a/done-iso-a (branch ai/done-iso-a kept)\n\
+         ai-task: pruned worktree iso-b/done-iso-b (branch ai/done-iso-b kept)\n"
+    );
+    assert!(err.is_empty(), "{}", text(&err));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(prune_command(&ctx, &mut out, &mut err), 0);
+    assert_eq!(text(&out), "No finished worktree to prune.\n");
+    assert!(err.is_empty(), "{}", text(&err));
+}

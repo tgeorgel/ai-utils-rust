@@ -60,8 +60,10 @@ pub struct SweepDeps<'a> {
     pub sessions: &'a dyn Sessions,
     pub notifier: &'a dyn Notifier,
     pub spawner: &'a dyn Spawner,
-    /// `prune_isolated_worktrees`, run after the dry run and before the claim.
-    pub prune: &'a dyn Fn(&mut dyn Write),
+    /// Run after the dry run and before the claim (bash l.1556), with the
+    /// sweep's `out` and `err`. Production passes
+    /// [`crate::worktree::prune_isolated_worktrees`] itself.
+    pub prune: &'a dyn Fn(&Ctx, &mut dyn Write, &mut dyn Write),
     pub now: fn() -> (SystemTime, NaiveDateTime),
     /// Inbox lock wait: 30 s in production.
     pub lock_wait: Duration,
@@ -390,11 +392,10 @@ pub fn sweep(
         }
     };
 
-    // Preconditions can take seconds: read the clock again for the pick,
-    // the claim and `started=`, as bash's later `date` and `find -mmin` do.
-    let now = (deps.now)();
-
     if args.dry_run {
+        // Preconditions can take seconds: read the clock again for the
+        // pick, as bash's later `find -mmin` does.
+        let now = (deps.now)();
         if args.task.is_some() {
             let _ = writeln!(err, "--dry-run does not take a task file argument");
             return SweepOutcome::BadArgs;
@@ -416,7 +417,7 @@ pub fn sweep(
     }
 
     // After the dry run on purpose: a dry run removes nothing either.
-    (deps.prune)(out);
+    (deps.prune)(ctx, out, err);
 
     let claim = {
         let _guard = match lock_exclusive(&tree.inbox_lock(), deps.lock_wait) {
@@ -434,12 +435,15 @@ pub fn sweep(
                 return SweepOutcome::Refused;
             }
         };
+        // Preconditions, prune and the lock wait can take a while: the
+        // pick's cooldowns and `started=` read the clock under the lock, as
+        // bash's `find -mmin` and `date` there do.
         let claimer = Claimer {
             ctx,
             flag,
             inv: &inv,
             deps,
-            now,
+            now: (deps.now)(),
         };
         match args.task {
             Some(f) => {

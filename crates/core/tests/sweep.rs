@@ -212,7 +212,8 @@ impl Env {
     ) -> (SweepOutcome, String) {
         self.out.0.borrow_mut().clear();
         let mut err = Vec::new();
-        let prune = |_: &mut dyn Write| self.pruned.set(self.pruned.get() + 1);
+        let prune =
+            |_: &Ctx, _: &mut dyn Write, _: &mut dyn Write| self.pruned.set(self.pruned.get() + 1);
         let deps = SweepDeps {
             sessions,
             notifier: &self.notifier,
@@ -223,6 +224,30 @@ impl Env {
         };
         let outcome = sweep(&self.ctx, &args, &deps, out, &mut err);
         (outcome, String::from_utf8(err).unwrap())
+    }
+
+    /// An automatic sweep with its own `prune` hook and clock.
+    fn sweep_clocked(
+        &self,
+        prune: &dyn Fn(&Ctx, &mut dyn Write, &mut dyn Write),
+        now: fn() -> (SystemTime, NaiveDateTime),
+    ) -> SweepOutcome {
+        let deps = SweepDeps {
+            sessions: &self.sessions,
+            notifier: &self.notifier,
+            spawner: &self.spawner,
+            prune,
+            now,
+            lock_wait: self.lock_wait,
+        };
+        let mut out = self.out.clone();
+        sweep(
+            &self.ctx,
+            &SweepArgs::default(),
+            &deps,
+            &mut out,
+            &mut Vec::new(),
+        )
     }
 
     fn sweep(&self, runner: Option<&str>, task: Option<&Path>, dry_run: bool) -> Run {
@@ -536,6 +561,50 @@ fn explicit_runner_in_cooldown() {
     assert_eq!(r.outcome, SweepOutcome::CooldownSkip);
     assert_eq!(exit_code(&r.outcome), 0);
     assert!(task.exists());
+}
+
+thread_local! {
+    /// How far `moving_now` is ahead of `fixed_now`.
+    static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// `fixed_now`, moved forward by `AHEAD`, the system time included.
+fn moving_now() -> (SystemTime, NaiveDateTime) {
+    let (t, n) = fixed_now();
+    let d = AHEAD.get();
+    (t + d, n + chrono::Duration::from_std(d).unwrap())
+}
+
+/// The clock is read again once the inbox lock is held (the 1b-1
+/// hand-off): prune can take a while, and bash's `started=` (`date`) and
+/// the picker's cooldown (`find -mmin`) run under the lock. Here prune
+/// moves the clock two minutes, which ends beta's cooldown: the task is
+/// claimed, and `started=` shows the later time.
+#[test]
+fn clock_read_again_after_prune_and_lock() {
+    let mut e = env();
+    AHEAD.set(Duration::ZERO);
+    e.task("late", Some("beta"), "");
+    let marker = e.tasks().join(".auth-cooldown-beta");
+    fs::write(&marker, "").unwrap();
+    // 29 of the 30 minutes are over.
+    let failed = SystemTime::now() - Duration::from_secs(29 * 60);
+    fs::File::options()
+        .write(true)
+        .open(&marker)
+        .unwrap()
+        .set_modified(failed)
+        .unwrap();
+    let prune = |_: &Ctx, _: &mut dyn Write, _: &mut dyn Write| AHEAD.set(Duration::from_secs(120));
+    let outcome = e.sweep_clocked(&prune, moving_now);
+    assert!(
+        matches!(&outcome, SweepOutcome::Claimed(c) if c.runner == "beta"),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(e.tasks().join("run/late.state")).unwrap(),
+        "task=late\nrunner=beta\nsession=ai-beta-late\nstarted=2026-12-06 09:43:07\n"
+    );
 }
 
 #[test]

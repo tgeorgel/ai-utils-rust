@@ -41,4 +41,26 @@ exec docker run --rm \
     bash --version | head -1
     flock --version
     cargo test --workspace "$@"
+    # Two differentials mean something only for an ordinary user (root
+    # ignores mode bits, so as root both skip): on a full run, run them
+    # again as nobody, from the binaries just built. Neither may skip, and
+    # each must run exactly one test.
+    if [ "$#" -eq 0 ]; then
+      home=/tmp/aiu-nonroot
+      rm -rf "$home" && mkdir -p "$home" && chown 65534:65534 "$home"
+      built=/tmp/aiu-nonroot-build.log
+      cargo test -p ai-core --no-run --test worktree_life_diff --test run_landing_diff 2> "$built" \
+        || { cat "$built"; exit 1; }
+      for pair in worktree_life_diff:case_10_teardown_e run_landing_diff:landing_remove_refused; do
+        bin=$(sed -n "s|^ *Executable tests/${pair%%:*}\.rs (\(.*\))\$|\1|p" "$built")
+        [ -n "$bin" ] || { echo "test-linux: no binary for ${pair%%:*}" >&2; exit 1; }
+        out=$(setpriv --reuid=65534 --regid=65534 --clear-groups env HOME="$home" \
+          "$bin" --exact "${pair#*:}" --nocapture 2>&1) || { echo "$out"; exit 1; }
+        if printf "%s\n" "$out" | grep -q "skipped" \
+          || ! printf "%s\n" "$out" | grep -q "test result: ok. 1 passed"; then
+          echo "$out"; echo "test-linux: non-root ${pair#*:} did not run" >&2; exit 1
+        fi
+        echo "non-root: ${pair%%:*}::${pair#*:} ok (1 passed, not skipped)"
+      done
+    fi
   ' _ "$@"

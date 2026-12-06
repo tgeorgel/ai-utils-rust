@@ -884,3 +884,34 @@ fn prune_isolated_worktrees_output() {
     assert_eq!(pruned_state(&bash), pruned_state(&rust));
     let _ = std::io::stderr().flush();
 }
+
+/// `ai-task --prune-worktrees` == `prune_command`: stdout, stderr, status
+/// and the worktrees left, once with work to do and once with none.
+#[test]
+fn prune_command_matches_bash() {
+    bashref_test!();
+    let (bash, rust) = (Fixture::new(), Fixture::new());
+    bash.config("");
+    prune_tree(&bash);
+    prune_tree(&rust);
+    let ctx = Ctx {
+        tree: Tree::new(rust.tasks()),
+        cfg: Config::default(),
+        providers_dir: None,
+        home: rust.root().to_path_buf(),
+    };
+    let mut seen = Vec::new();
+    for round in 0..2 {
+        let b = bash.bash(&["--prune-worktrees"], &support::launcher::GIT_ENV);
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let code = prune_command(&ctx, &mut o, &mut e);
+        let b = (m(&bash, &b.stdout), m(&bash, &b.stderr), b.status);
+        let r = (m(&rust, &text(&o)), m(&rust, &text(&e)), i32::from(code));
+        assert_eq!(b, r, "round {round}");
+        assert_eq!(pruned_state(&bash), pruned_state(&rust), "round {round}");
+        assert_eq!(bash.snapshot(), rust.snapshot(), "round {round}");
+        seen.push(b.0);
+    }
+    assert!(seen[0].contains("ai-task: pruned worktree "), "{seen:?}");
+    assert_eq!(seen[1], "No finished worktree to prune.\n");
+}

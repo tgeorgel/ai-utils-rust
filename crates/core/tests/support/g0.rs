@@ -1,0 +1,350 @@
+//! The G0 harness (spec §7): unattended sweeps over one tree, each claim
+//! run in-process by `run::run`, the `script.sh` stub as every runner.
+//! Shared by `g0_shared` and `g0_worktree`. Rust only.
+//!
+//! The test `Spawner` queues what the sweep claimed; the run starts once
+//! `sweep` has returned, so the inbox lock is never held during a run (as
+//! with the detached tmux session in production). The sweep and the run
+//! read one fake clock: the wall clock plus an offset that moves one minute
+//! per sweep (result files are named to the minute), and by
+//! `auth_cooldown_min` when a test waits out a cooldown. It starts at the
+//! wall clock because `run` stamps cooldown markers with the real time.
+use super::launcher::Fixture;
+use super::run::{LogNotifier, Proposals};
+use ai_core::ctx::Ctx;
+use ai_core::notify::Notifier;
+use ai_core::picker::Sessions;
+use ai_core::run::{RunArgs, RunDeps, RunOutcome, run};
+use ai_core::sweep::{Claimed, Spawner, SweepArgs, SweepDeps, SweepOutcome, sweep};
+use ai_core::worktree::prune_isolated_worktrees;
+use chrono::{DateTime, Local, NaiveDateTime};
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+/// Upper bound on sweeps per `drive`, so a bug cannot loop forever.
+pub const MAX_SWEEPS: usize = 20;
+pub const COOLDOWN_MIN: u64 = 5;
+
+pub const WORK: (i32, Option<&str>, &str) = (0, None, "## Summary\ndone\n");
+pub const PASS: (i32, Option<&str>, &str) = (0, None, "- [PASS] it works: yes\n\nVERDICT: PASS\n");
+pub const FAIL: (i32, Option<&str>, &str) = (
+    0,
+    None,
+    "- [FAIL] it works: no\n## Issues\n- x\nVERDICT: FAIL\n",
+);
+/// What `ai-eval` writes for `FAIL`, and the feedback appended to the task.
+pub const FAIL_REPORT: &str = "- [FAIL] it works: no\n## Issues\n- x\nVERDICT: FAIL\n";
+pub const AUTH_FAIL: (i32, Option<&str>, &str) = (0, None, "STUB-AUTH-FAIL");
+
+/// Appended to the stub providers of `G0::isolated`: a work call (its
+/// prompt lacks the grader's `VERDICT: PASS` line) made in a linked
+/// worktree (`.git` is a file there) writes `work-<call>.txt` into it, so
+/// each attempt leaves its own uncommitted file.
+pub const WORK_HOOK: &str = r#"
+stub_hook() {
+    case "$1" in *"VERDICT: PASS"*) return 0 ;; esac
+    [ -f "$3/.git" ] || return 0
+    local n
+    n=$(ls "$stub_dir/calls" | grep -c '\.prompt$')
+    echo "$n" > "$3/work-$n.txt"
+}
+"#;
+
+thread_local! {
+    /// The fake clock's lead over the wall clock. Per test thread: tests run
+    /// in parallel, and `SweepDeps::now` is a plain `fn`.
+    static OFFSET: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+pub fn fake_now() -> (SystemTime, NaiveDateTime) {
+    let t = SystemTime::now() + OFFSET.get();
+    (t, DateTime::<Local>::from(t).naive_local())
+}
+
+pub fn advance(minutes: u64) {
+    OFFSET.set(OFFSET.get() + Duration::from_secs(minutes * 60));
+}
+
+struct NoSessions;
+impl Sessions for NoSessions {
+    fn is_live(&self, _: &str) -> bool {
+        false
+    }
+}
+
+struct Silent;
+impl Notifier for Silent {
+    fn critical(&self, _: &str, _: &str) {}
+    fn normal(&self, _: &str, _: &str) {}
+}
+
+/// Queues each claim; the test runs it after the sweep returns.
+#[derive(Default)]
+struct Queue(RefCell<Vec<Claimed>>);
+impl Spawner for Queue {
+    fn spawn(&self, c: &Claimed) -> io::Result<()> {
+        self.0.borrow_mut().push(c.clone());
+        Ok(())
+    }
+}
+
+/// One claimed task, run to the end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    /// The sweep that claimed it, counted from 0 for the whole test.
+    pub sweep: usize,
+    pub task: String,
+    pub runner: String,
+    pub outcome: RunOutcome,
+}
+
+pub struct G0 {
+    pub fx: Fixture,
+    pub ctx: Ctx,
+    pub sweeps: Cell<usize>,
+    pub events: RefCell<Vec<Event>>,
+    /// Each sweep's stdout and stderr, in order.
+    pub outputs: RefCell<Vec<(String, String)>>,
+    pub proposals: Proposals,
+    pub notifications: LogNotifier,
+}
+
+impl G0 {
+    /// A tree with `alpha` and `beta` as `script.sh` providers, the
+    /// project `demo` (shared), and `config` after the common keys.
+    pub fn new(config: &str, responses: &[(i32, Option<&str>, &str)]) -> G0 {
+        OFFSET.set(Duration::ZERO);
+        let fx = Fixture::new();
+        let cfg = fx.config(&format!(
+            "default_runner=alpha\nsuggest_enabled=0\nauth_cooldown_min={COOLDOWN_MIN}\n{config}"
+        ));
+        fx.script_provider("alpha");
+        fx.script_provider("beta");
+        for (n, (rc, err, text)) in responses.iter().enumerate() {
+            fx.respond(n + 1, *rc, *err, text);
+        }
+        let projects = fx.tasks().join("projects");
+        fs::create_dir_all(&projects).unwrap();
+        fs::write(projects.join("demo.md"), "# demo\n").unwrap();
+        let ctx = super::eval::ctx(&fx, &cfg);
+        G0 {
+            fx,
+            ctx,
+            sweeps: Cell::new(0),
+            events: RefCell::new(Vec::new()),
+            outputs: RefCell::new(Vec::new()),
+            proposals: Proposals::default(),
+            notifications: LogNotifier::default(),
+        }
+    }
+
+    /// `inbox/<name>.md` in project `demo`: `extra` sections, then the
+    /// work line and one acceptance criterion (so the grader is called).
+    pub fn task(&self, name: &str, extra: &str, mtime: i64) -> String {
+        self.task_in("demo", name, extra, mtime)
+    }
+
+    /// `task` in project `project`.
+    pub fn task_in(&self, project: &str, name: &str, extra: &str, mtime: i64) -> String {
+        let body = format!(
+            "# {name}\n\n## Project\n{project}\n{extra}\nDo {name}.\n\n## Acceptance Criteria\n- it works\n"
+        );
+        self.fx.task(name, &body, mtime);
+        body
+    }
+
+    /// `new`, with `demo` isolated: `## Isolation: worktree` on the
+    /// repository `~/repo` (base `main`), then `project_extra`. The project
+    /// `shared` is not isolated. Every stub provider gets `WORK_HOOK`.
+    pub fn isolated(
+        config: &str,
+        responses: &[(i32, Option<&str>, &str)],
+        project_extra: &str,
+    ) -> G0 {
+        let g = G0::new(config, responses);
+        g.fx.git_repo("repo");
+        let projects = g.fx.tasks().join("projects");
+        fs::write(
+            projects.join("demo.md"),
+            format!("{}{project_extra}", super::wtrun::PROJECT),
+        )
+        .unwrap();
+        fs::write(projects.join("shared.md"), "# shared\n").unwrap();
+        for r in ["alpha", "beta"] {
+            let p = g.fx.root().join(format!("app/providers/{r}.sh"));
+            let mut text = fs::read_to_string(&p).unwrap();
+            text.push_str(WORK_HOOK);
+            fs::write(&p, text).unwrap();
+        }
+        g
+    }
+
+    /// `~/repo`, as git names it.
+    pub fn repo(&self) -> PathBuf {
+        fs::canonicalize(self.fx.root().join("repo")).unwrap()
+    }
+
+    /// The worktree of `key`.
+    pub fn worktree(&self, key: &str) -> PathBuf {
+        self.repo().join(".ai-worktrees").join(key)
+    }
+
+    /// `git -C ~/repo <args>`, stdout trimmed.
+    pub fn git(&self, args: &[&str]) -> String {
+        super::launcher::git_in(&self.repo(), args)
+    }
+
+    /// The subjects of the commits `branch` has on top of `main`, oldest
+    /// first.
+    pub fn commits(&self, branch: &str) -> Vec<String> {
+        let range = format!("main..{branch}");
+        let log = self.git(&["log", "--reverse", "--format=%s", &range]);
+        log.lines().map(str::to_owned).collect()
+    }
+
+    /// The files of `branch`'s tip.
+    pub fn files(&self, branch: &str) -> Vec<String> {
+        let log = self.git(&["ls-tree", "-r", "--name-only", branch]);
+        log.lines().map(str::to_owned).collect()
+    }
+
+    /// `git status --porcelain` of the worktree of `key`.
+    pub fn status(&self, key: &str) -> String {
+        super::launcher::git_in(&self.worktree(key), &["status", "--porcelain"])
+    }
+
+    /// The stdout and stderr of the last sweep.
+    pub fn last_output(&self) -> (String, String) {
+        self.outputs.borrow().last().cloned().unwrap_or_default()
+    }
+
+    /// One unattended sweep, then the run of what it claimed.
+    pub fn sweep_once(&self) -> SweepOutcome {
+        let spawner = Queue::default();
+        let deps = SweepDeps {
+            sessions: &NoSessions,
+            notifier: &Silent,
+            spawner: &spawner,
+            prune: &prune_isolated_worktrees,
+            now: fake_now,
+            lock_wait: Duration::from_secs(5),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = sweep(&self.ctx, &SweepArgs::default(), &deps, &mut out, &mut err);
+        let n = self.sweeps.get();
+        self.sweeps.set(n + 1);
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+        self.outputs.borrow_mut().push((text(out), text(err)));
+        // The sweep has returned: the inbox lock is released.
+        for c in spawner.0.take() {
+            let outcome = self.run(&c);
+            self.events.borrow_mut().push(Event {
+                sweep: n,
+                task: ai_core::queue::task_name(&c.task_file),
+                runner: c.runner.clone(),
+                outcome,
+            });
+        }
+        outcome
+    }
+
+    /// `ai-task --run <file> --runner <runner>`, as the tmux line starts it.
+    pub fn run(&self, c: &Claimed) -> RunOutcome {
+        let now = || fake_now().1;
+        let deps = RunDeps {
+            notifier: &self.notifications,
+            proposals: &self.proposals,
+            now: &now,
+            project_lock_wait: Some(Duration::from_secs(5)),
+        };
+        let args = RunArgs {
+            task_file: &c.task_file,
+            runner_flag: Some(&c.runner),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(&self.ctx, &args, &deps, &mut out, &mut err)
+    }
+
+    /// Sweeps until one claims nothing, one fake minute apart. Returns that
+    /// idle outcome.
+    pub fn drive(&self) -> SweepOutcome {
+        for _ in 0..MAX_SWEEPS {
+            let o = self.sweep_once();
+            advance(1);
+            match o {
+                SweepOutcome::Claimed(_) => {}
+                SweepOutcome::NothingEligible | SweepOutcome::EmptyInbox => return o,
+                other => panic!("unexpected sweep outcome: {other:?}"),
+            }
+        }
+        panic!("no idle sweep after {MAX_SWEEPS} sweeps");
+    }
+
+    pub fn events(&self) -> Vec<(String, RunOutcome)> {
+        self.events
+            .borrow()
+            .iter()
+            .map(|e| (e.task.clone(), e.outcome.clone()))
+            .collect()
+    }
+
+    pub fn path(&self, rel: &str) -> PathBuf {
+        self.fx.tasks().join(rel)
+    }
+
+    pub fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.path(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// File names in `done/`, sorted.
+    pub fn done(&self) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(self.path("done"))
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// `(timestamp, task)` of every archived `<ts>_<task>.task.md`, sorted.
+    pub fn archived(&self) -> Vec<(String, String)> {
+        self.done()
+            .iter()
+            .filter_map(|f| f.strip_suffix(".task.md"))
+            .map(|s| (s[..16].to_owned(), s[17..].to_owned()))
+            .collect()
+    }
+
+    /// The prompts of the stub's work calls (the grader's prompt carries
+    /// the verdict instructions).
+    pub fn work_prompts(&self) -> Vec<String> {
+        self.fx
+            .calls()
+            .iter()
+            .map(|c| String::from_utf8_lossy(&c.prompt).into_owned())
+            .filter(|p| !p.contains("VERDICT: PASS"))
+            .collect()
+    }
+
+    pub fn no_state_files(&self) {
+        let left: Vec<_> = fs::read_dir(self.path("run"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(left.is_empty(), "run/ not empty: {left:?}");
+    }
+}
+
+pub fn completed() -> RunOutcome {
+    RunOutcome::Completed {
+        grade_only: false,
+        agent_status: 0,
+    }
+}

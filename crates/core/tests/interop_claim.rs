@@ -10,12 +10,12 @@ use ai_core::notify::Notifier;
 use ai_core::picker::Sessions;
 use ai_core::sweep::*;
 use ai_core::tree::Tree;
+use ai_core::worktree::prune_isolated_worktrees;
 use chrono::{Local, NaiveDateTime};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -89,12 +89,11 @@ fn rust_loop(root: &Path, bash_log: &Path) -> Vec<String> {
         home,
     };
     let (sessions, notifier, spawner) = (NoSessions, Silent, Recorder::default());
-    let prune = |_: &mut dyn Write| {};
     let deps = SweepDeps {
         sessions: &sessions,
         notifier: &notifier,
         spawner: &spawner,
-        prune: &prune,
+        prune: &prune_isolated_worktrees,
         now,
         lock_wait: Duration::from_secs(30),
     };

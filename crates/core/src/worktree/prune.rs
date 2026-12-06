@@ -184,3 +184,19 @@ pub fn prune_isolated_worktrees(ctx: &Ctx, out: &mut dyn Write, err: &mut dyn Wr
         }
     }
 }
+
+/// `ai-task --prune-worktrees` (l.505): [`prune_isolated_worktrees`] on
+/// demand. Its lines go to `out` once it is done (bash collects them in
+/// `$(...)`), or `No finished worktree to prune.` when there are none; its
+/// `err` lines go to `err` as they come. No provider is loaded and no agent
+/// called. Always 0.
+pub fn prune_command(ctx: &Ctx, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let mut pruned = Vec::new();
+    prune_isolated_worktrees(ctx, &mut pruned, err);
+    let _ = if pruned.is_empty() {
+        writeln!(out, "No finished worktree to prune.")
+    } else {
+        out.write_all(&pruned)
+    };
+    0
+}
