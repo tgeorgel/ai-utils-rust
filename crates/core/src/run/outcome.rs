@@ -42,6 +42,9 @@ impl Run<'_> {
         };
         let graded_by = (eval_runner != self.runner).then_some(eval_runner.as_str());
 
+        // bash's `export` reaches ai-eval, its test commands and its
+        // grader call.
+        let env = self.env();
         let ev = evaluate(
             self.ctx,
             &EvalArgs {
@@ -51,6 +54,7 @@ impl Run<'_> {
                 ai_runner: Some(&self.runner),
                 model_flag: None,
                 worktree: None,
+                env: &env,
             },
             err,
         );
@@ -248,6 +252,7 @@ impl Run<'_> {
             timeout: Duration::from_secs(self.ctx.cfg.task_timeout_min().saturating_mul(60)),
             json_out: json.path().to_path_buf(),
             err_out: errf.path().to_path_buf(),
+            env: self.env(),
         };
         if let Err(e) = self.provider.run(&req) {
             let _ = writeln!(err, "ai-task: {}: {}", self.provider.name(), io_text(&e));
@@ -287,6 +292,7 @@ impl Run<'_> {
             project,
             &self.task_name,
             model,
+            &self.env(),
             out,
         );
 

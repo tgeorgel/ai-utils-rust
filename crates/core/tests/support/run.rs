@@ -104,13 +104,23 @@ pub fn masked_tree(fx: &Fixture) -> BTreeMap<String, String> {
 /// bash `ai-task --run <task> [--runner <flag>]`, once every process it
 /// started has exited.
 pub fn bash_side(fx: &Fixture, task: &Path, runner_flag: Option<&str>) -> Side {
+    bash_side_env(fx, task, runner_flag, &[])
+}
+
+/// [`bash_side`] with `env` added to the fixture environment.
+pub fn bash_side_env(
+    fx: &Fixture,
+    task: &Path,
+    runner_flag: Option<&str>,
+    env: &[(&str, &str)],
+) -> Side {
     let mut args = vec!["--run".to_owned(), task.to_string_lossy().into_owned()];
     if let Some(r) = runner_flag {
         args.push(format!("--runner={r}"));
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // Waits for detached children too (the `ai-propose` launch).
-    let out = fx.mask_run(&fx.bash_waiting(&args, &[]));
+    let out = fx.mask_run(&fx.bash_waiting(&args, env));
     Side {
         stdout: mask_sha(&out.stdout),
         stderr: mask_sha(&out.stderr),

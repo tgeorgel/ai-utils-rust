@@ -264,41 +264,6 @@ fn unknown_isolation_to_review() {
     assert_retries_unchanged(&rust, &c);
 }
 
-/// Rust only: worktree isolation takes the refuse path until 1b-3.
-#[test]
-fn worktree_isolation_refused_not_ported() {
-    let c = Case {
-        projects: &[("demo", "# demo\n\n## Isolation\nworktree\n")],
-        ..case(PROJECT_TASK, killed())
-    };
-    let (rx, cfg, rtask) = setup(&c);
-    let (rust, outcome, proposals) = rust_side(&rx, &cfg, &rtask, None, None);
-    let reason = "worktree isolation is not ported yet (phase 1b-3)";
-    assert_eq!(
-        outcome,
-        RunOutcome::NeedsReview(ai_core::run::Review::IsolationRefused(reason.into()))
-    );
-    assert_eq!(rust.status, 1);
-    assert!(rust.calls.is_empty(), "the provider is never called");
-    assert!(proposals.is_empty());
-    assert!(rust.tree.contains_key("review/t.md"));
-    assert!(!rust.tree.contains_key("run/t.md"));
-    assert!(!rust.tree.contains_key("run/t.state"));
-    assert_eq!(
-        rust.tree["DONE.md"],
-        format!(
-            "## <TS> - t\n\n**Runner:** alpha\n**Status:** NEEDS REVIEW (worktree isolation: {reason} — no retry burned)\n\n"
-        )
-    );
-    assert_eq!(
-        rust.notifications,
-        [format!(
-            "-u critical ai-task [alpha]: Worktree Misconfigured t not run: {reason}. Fix projects/demo.md, then ai-task --unblock."
-        )]
-    );
-    assert_retries_unchanged(&rust, &c);
-}
-
 #[test]
 fn auth_failure_defers_and_touches_runner_cooldown() {
     bashref_test!();

@@ -7,14 +7,23 @@ use crate::ctx::Ctx;
 use crate::locks::{LockError, lock_exclusive};
 use crate::notify::Notifier;
 use crate::picker::{providers_dir, resolve_runner, session_name};
-use crate::project::{Isolation, canonical_project, project_isolation};
+use crate::project::{
+    Isolation, canonical_project, project_isolation, project_working_dir_with_home,
+};
 use crate::prompt::{report_body, report_footer, report_header, work_prompt};
 use crate::providers::{Provider, RunRequest, load_provider};
 use crate::queue::{self, task_name};
 use crate::sweep::{claim_move, write_run_state};
 use crate::taskedit::{append, strip_awaiting_eval_section};
-use crate::taskfile::{awaiting_eval_from_task, model_from_task, project_from_task};
+use crate::taskfile::{
+    awaiting_eval_from_task, depends_on_from_task, field_file, model_from_task, project_from_task,
+    section_file,
+};
 use crate::tree::Tree;
+use crate::worktree::{
+    ClaimError, branch_base_record, task_base_branch, worktree_base_ref, worktree_claim,
+    worktree_ensure, worktree_key, worktree_setup, worktree_slug,
+};
 use chrono::NaiveDateTime;
 use log::entry;
 use std::io::{self, Write};
@@ -68,6 +77,51 @@ pub enum Deferral {
     },
     GraderAuth,
     TestTimeout,
+    /// The brief's shared worktree holds another task's uncommitted work;
+    /// `owner` is that task's slug, empty when unknown.
+    WorktreeHeld {
+        owner: String,
+    },
+    /// The project's `## Worktree Setup` failed.
+    WorktreeSetupFailed,
+}
+
+/// The worktree an isolated run works in (bash's `WORKTREE`,
+/// `WORKTREE_BRANCH`, `WT_KEY`, `MAIN_WORKDIR`, `CONTAINER_PATH`, and
+/// `ISO_PROJECT`), held from the isolation gate to the end of the run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Isolated {
+    /// The directory the task works in: the worktree, or the same
+    /// subdirectory of it as the project's working directory.
+    pub worktree: PathBuf,
+    /// `ai/<key>`.
+    pub branch: String,
+    pub key: String,
+    /// The project's working directory, one trailing `/` dropped.
+    pub main_workdir: PathBuf,
+    /// The project's `## Container Path`, backticks removed; may be empty.
+    pub container_path: String,
+    /// The canonical project, whose file configured the isolation.
+    pub project: String,
+}
+
+impl Isolated {
+    /// What bash exports once the worktree is ready (l.731), in its order:
+    /// `AI_WORKTREE`, `AI_MAIN_WORKDIR`, `AI_CONTAINER_PATH` (set, even
+    /// empty). Every child process the run starts from then on gets them.
+    pub fn env(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "AI_WORKTREE".to_owned(),
+                self.worktree.to_string_lossy().into_owned(),
+            ),
+            (
+                "AI_MAIN_WORKDIR".to_owned(),
+                self.main_workdir.to_string_lossy().into_owned(),
+            ),
+            ("AI_CONTAINER_PATH".to_owned(), self.container_path.clone()),
+        ]
+    }
 }
 
 /// Why a task went to `review/`.
@@ -239,6 +293,7 @@ pub fn run(
         timestamp,
         result_file,
         provider,
+        iso: None,
     };
     match r.go(state, out, err) {
         Ok(o) | Err(o) => o,
@@ -259,6 +314,8 @@ struct Run<'a> {
     /// grade-only resume grades.
     result_file: PathBuf,
     provider: Box<dyn Provider>,
+    /// Set by the isolation gate for a `worktree` project.
+    iso: Option<Isolated>,
 }
 
 /// A step's result: `Err` ends the run with that outcome.
@@ -267,6 +324,12 @@ type Step<T> = Result<T, RunOutcome>;
 impl Run<'_> {
     fn now(&self) -> String {
         (self.deps.now)().format("%Y-%m-%d %H:%M").to_string()
+    }
+
+    /// The variables bash has exported by now: an isolated run's three,
+    /// else none.
+    fn env(&self) -> Vec<(String, String)> {
+        self.iso.as_ref().map(Isolated::env).unwrap_or_default()
     }
 
     /// `>> "$file"`.
@@ -325,10 +388,11 @@ impl Run<'_> {
         let tree = &self.ctx.tree;
         // bash reads the task file afresh at each step, with awk; an
         // unreadable file stops it.
+        let task_file = self.task_file;
         let read = |err: &mut dyn Write| {
-            std::fs::read(self.task_file)
+            std::fs::read(task_file)
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .map_err(|e| abort_io(err, self.task_file, &e))
+                .map_err(|e| abort_io(err, task_file, &e))
         };
         let project = project_from_task(&read(err)?);
 
@@ -368,17 +432,20 @@ impl Run<'_> {
         // Declared after the lock, so dropped before it on every return.
         let _state = state;
 
-        // The isolation gate, on the canonical project.
+        // The isolation gate, on the canonical project, before the
+        // grade-only check: a resumed grading must grade the worktree too.
         if !project.is_empty() {
-            let reason = match project_isolation(tree, &lock_name) {
-                Ok(Isolation::Shared) => None,
-                Ok(Isolation::Worktree) => Some(WORKTREE_NOT_PORTED.to_owned()),
-                Err(_) => Some(format!(
-                    "unrecognised ## Isolation in project '{lock_name}'"
-                )),
-            };
-            if let Some(reason) = reason {
-                return self.isolation_refuse(&reason, &lock_name, err);
+            match project_isolation(tree, &lock_name) {
+                Ok(Isolation::Shared) => {}
+                Ok(Isolation::Worktree) => {
+                    if let Some(o) = self.isolate(&lock_name, out, err)? {
+                        return Ok(o);
+                    }
+                }
+                Err(_) => {
+                    let reason = format!("unrecognised ## Isolation in project '{lock_name}'");
+                    return self.isolation_refuse(&reason, &lock_name, err);
+                }
             }
         }
 
@@ -435,6 +502,159 @@ impl Run<'_> {
         self.grade(&project, &model, agent_status, false, out, err)
     }
 
+    /// The worktree arm of the isolation gate (l.640–733) for canonical
+    /// project `proj`: refuses a misconfiguration to `review/`, defers a
+    /// worktree held by a sibling or a failed setup, else sets `self.iso`
+    /// and prints the worktree line. `Some` ends the run.
+    fn isolate(
+        &mut self,
+        proj: &str,
+        out: &mut dyn Write,
+        err: &mut dyn Write,
+    ) -> Step<Option<RunOutcome>> {
+        let ctx = self.ctx;
+        let tree = &ctx.tree;
+        let refuse = |r: &Self, reason: &str, err: &mut dyn Write| {
+            r.isolation_refuse(reason, proj, err).map(Some)
+        };
+        let Some(main) = project_working_dir_with_home(tree, proj, &ctx.home) else {
+            return refuse(
+                self,
+                &format!("project '{proj}' has no ## Working Directory"),
+                err,
+            );
+        };
+        // `${MAIN_WORKDIR%/}`.
+        let main = {
+            let s = main.to_string_lossy();
+            PathBuf::from(s.strip_suffix('/').unwrap_or(&s))
+        };
+        if !main.is_dir() {
+            let reason = format!("working directory {} does not exist", main.display());
+            return refuse(self, &reason, err);
+        }
+
+        let content = std::fs::read(self.task_file)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|e| abort_io(err, self.task_file, &e))?;
+        let Some(key) = worktree_key(self.task_file, &content) else {
+            let reason = format!("no usable worktree name for '{}'", self.task_name);
+            return refuse(self, &reason, err);
+        };
+
+        // The parent's branch: `ai/<its brief key>` first, then
+        // `ai/<its slug>`, else the base.
+        let dep = depends_on_from_task(&content).unwrap_or_default();
+        let base_branch = task_base_branch(self.task_file, &content, tree, proj, &ctx.home);
+        let mut base = String::new();
+        if !dep.is_empty() {
+            let stem = dep.strip_suffix(".md").unwrap_or(&dep);
+            let pkey = last_done_task(&tree.done(), &format!("_{stem}.task.md")).and_then(|f| {
+                let c = std::fs::read(&f)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                worktree_key(&f, &c)
+            });
+            if let Some(pkey) = pkey {
+                match worktree_base_ref(&main, &pkey, &base_branch) {
+                    Ok(b) if b == format!("ai/{pkey}") => base = b,
+                    Ok(_) => {}
+                    Err(reason) => return refuse(self, &reason, err),
+                }
+            }
+        }
+        if base.is_empty() {
+            match worktree_base_ref(&main, &dep, &base_branch) {
+                Ok(b) => base = b,
+                Err(reason) => return refuse(self, &reason, err),
+            }
+        }
+
+        // Its stderr goes to a temporary file bash deletes; only the last
+        // line survives, as the reason.
+        let worktree = match worktree_ensure(&main, &key, &base, &mut io::sink()) {
+            Ok(w) => w,
+            Err(e) => {
+                let reason = if e.message.is_empty() {
+                    format!("could not create the worktree (exit {})", e.code)
+                } else {
+                    e.message
+                };
+                return refuse(self, &reason, err);
+            }
+        };
+        let branch = format!("ai/{key}");
+        // Best effort, as bash's `|| true`.
+        let _ = branch_base_record(&main, &key, &base_branch);
+        let project_file = tree.projects().join(format!("{proj}.md"));
+        let container_path = field_file(&project_file, "Container Path").replace('`', "");
+
+        let slug = worktree_slug(&self.task_name).unwrap_or_default();
+        if let Err(e) = worktree_claim(&worktree, &slug) {
+            let owner = match e {
+                ClaimError::Held(o) => o,
+                ClaimError::NoGitDir => String::new(),
+            };
+            let who = if owner.is_empty() {
+                "another task"
+            } else {
+                &owner
+            };
+            self.log(
+                &format!(
+                    "DEFERRED ({} holds uncommitted work of {who}, not counted as retry)",
+                    worktree.display()
+                ),
+                None,
+                err,
+            )?;
+            self.requeue(err)?;
+            let _ = writeln!(
+                out,
+                "ai-task: {} deferred: {branch} holds uncommitted work of {who}",
+                self.task_name
+            );
+            return Ok(Some(RunOutcome::Deferred(Deferral::WorktreeHeld { owner })));
+        }
+
+        let script = section_file(&project_file, "Worktree Setup");
+        let limit = ctx.cfg.task_timeout_min().saturating_mul(60);
+        if !worktree_setup(&worktree, &main, &script, limit, err) {
+            self.log(
+                &format!(
+                    "DEFERRED (## Worktree Setup failed in {} — not counted as retry)",
+                    worktree.display()
+                ),
+                None,
+                err,
+            )?;
+            self.requeue(err)?;
+            self.deps.notifier.critical(
+                &format!("ai-task [{}]: Worktree Setup Failed", self.runner),
+                &format!(
+                    "{} deferred: ## Worktree Setup of project '{proj}' failed. Requeued, no retry burned.",
+                    self.task_name
+                ),
+            );
+            return Ok(Some(RunOutcome::Deferred(Deferral::WorktreeSetupFailed)));
+        }
+
+        let _ = writeln!(
+            out,
+            "ai-task: worktree {} on branch {branch} (from {base})",
+            worktree.display()
+        );
+        self.iso = Some(Isolated {
+            worktree,
+            branch,
+            key,
+            main_workdir: main,
+            container_path,
+            project: proj.to_owned(),
+        });
+        Ok(None)
+    }
+
     /// `isolation_refuse`: logged, moved to `review/`, no retry burned.
     fn isolation_refuse(
         &self,
@@ -478,6 +698,7 @@ impl Run<'_> {
             self.task_file,
             project,
             self.provider.as_ref(),
+            self.iso.as_ref(),
             err,
         )
         .map_err(|e| {
@@ -496,6 +717,7 @@ impl Run<'_> {
             timeout: Duration::from_secs(self.ctx.cfg.task_timeout_min().saturating_mul(60)),
             json_out: json.path().to_path_buf(),
             err_out: errf.path().to_path_buf(),
+            env: self.env(),
         };
         let status = match self.provider.run(&req) {
             Ok(s) => s,
@@ -596,5 +818,16 @@ fn temp_file(err: &mut dyn Write) -> Step<tempfile::NamedTempFile> {
     tempfile::NamedTempFile::new().map_err(|e| abort(err, format!("mktemp: {}", io_text(&e))))
 }
 
-/// The refusal reason for a worktree project until isolation is ported.
-const WORKTREE_NOT_PORTED: &str = "worktree isolation is not ported yet (phase 1b-3)";
+/// `find <done> -maxdepth 1 -type f -name "*<tail>" | sort | tail -n 1`: the
+/// last, in byte order, of the regular files (symlinks not followed) whose
+/// name ends in `tail`.
+fn last_done_task(done: &Path, tail: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::read_dir(done)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().as_bytes().ends_with(tail.as_bytes()))
+        .map(|e| e.path())
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .max_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()))
+}

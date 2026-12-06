@@ -8,6 +8,10 @@
 #   calls/N.args    model, workdir and timeout, one per line
 #   calls/N.runner  this provider's file name without .sh: which runner made
 #                   the call when several are installed
+#   calls/N.env     AI_WORKTREE, AI_MAIN_WORKDIR, AI_CONTAINER_PATH and
+#                   AI_RUNNER as the call saw them, `NAME=value` or
+#                   `NAME<unset>`, one per line
+# then runs `stub_hook "$@"` when a case defines one (appended to this file),
 # and plays responses/N:
 #   rc=<n>
 #   stderr=<text>   (optional)
@@ -21,6 +25,11 @@ ai_run() {
     printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "$dir/calls/$n.args"
     local self="${BASH_SOURCE[0]##*/}"
     printf '%s\n' "${self%.sh}" > "$dir/calls/$n.runner"
+    local v
+    for v in AI_WORKTREE AI_MAIN_WORKDIR AI_CONTAINER_PATH AI_RUNNER; do
+        if [ -n "${!v+x}" ]; then printf '%s=%s\n' "$v" "${!v}"; else printf '%s<unset>\n' "$v"; fi
+    done > "$dir/calls/$n.env"
+    if declare -F stub_hook >/dev/null; then stub_hook "$@"; fi
     resp="$dir/responses/$n"
     if [ ! -f "$resp" ]; then
         : > "$5"

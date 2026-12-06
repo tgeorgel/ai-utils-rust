@@ -311,6 +311,7 @@ fn missing_task_or_result_file_is_2() {
                     ai_runner: None,
                     model_flag: None,
                     worktree: None,
+                    env: &[],
                 };
                 let ev = evaluate(&ctx(&s.fx, &s.cfg), &args, &mut err);
                 Outcome {

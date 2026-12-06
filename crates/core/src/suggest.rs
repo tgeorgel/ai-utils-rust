@@ -118,7 +118,8 @@ pub fn write_stub(
 /// `generate_suggestions`: asks the executor for follow-up stubs and writes
 /// them; the number written. Nothing when the suggester is disabled or the
 /// task has no project. `project` is the task's raw `## Project`, `model`
-/// the executor's.
+/// the executor's; `env` is what the run has exported (an isolated run's
+/// worktree variables), passed to the agent call.
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
     ctx: &Ctx,
@@ -128,6 +129,7 @@ pub fn generate(
     project: &str,
     task_name: &str,
     model: &str,
+    env: &[(String, String)],
     out: &mut dyn Write,
 ) -> u32 {
     if !ctx.cfg.suggest_enabled() || project.is_empty() {
@@ -158,6 +160,7 @@ pub fn generate(
         provider,
         &prompt(project, task_name, max, &targets, task_file, result_file),
         model,
+        env,
     );
     if text.is_empty() {
         let _ = writeln!(
@@ -200,7 +203,13 @@ pub fn generate(
 /// The suggester call under `set +e`: the executor's provider and model, no
 /// working directory, the task timeout. The response text; empty when there
 /// is none, whatever the exit status.
-fn ask(ctx: &Ctx, provider: &dyn Provider, prompt: &str, model: &str) -> String {
+fn ask(
+    ctx: &Ctx,
+    provider: &dyn Provider,
+    prompt: &str,
+    model: &str,
+    env: &[(String, String)],
+) -> String {
     let (Ok(json), Ok(errf)) = (
         tempfile::NamedTempFile::new(),
         tempfile::NamedTempFile::new(),
@@ -214,6 +223,7 @@ fn ask(ctx: &Ctx, provider: &dyn Provider, prompt: &str, model: &str) -> String 
         timeout: Duration::from_secs(ctx.cfg.task_timeout_min().saturating_mul(60)),
         json_out: json.path().to_path_buf(),
         err_out: errf.path().to_path_buf(),
+        env: env.to_vec(),
     };
     let _ = provider.run(&req);
     provider.json_text(json.path())

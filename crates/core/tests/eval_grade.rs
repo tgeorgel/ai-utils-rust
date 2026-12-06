@@ -505,6 +505,7 @@ fn grader_provider_resolves_under_ctx_home() {
         ai_runner: None,
         model_flag: None,
         worktree: None,
+        env: &[],
     };
     let mut err = Vec::new();
     let ev = evaluate(&ctx, &args, &mut err);

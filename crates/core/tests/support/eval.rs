@@ -169,6 +169,7 @@ pub fn rust_on(s: &Setup, inv: &Inv) -> Outcome {
         ai_runner: inv.ai_runner,
         model_flag: inv.model_flag,
         worktree: inv.worktree,
+        env: &[],
     };
     let mut err = Vec::new();
     let ev = evaluate(&ctx(&s.fx, &s.cfg), &args, &mut err);

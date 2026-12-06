@@ -79,6 +79,8 @@ pub(crate) struct TestEnv<'a> {
     pub timeout_min: &'a str,
     /// bash's `AI_RUNNER`, which the commands inherit from `ai-eval`.
     pub ai_runner: Option<&'a str>,
+    /// The variables `ai-eval` inherited from its caller.
+    pub env: &'a [(String, String)],
 }
 
 /// `timeout <sec> bash -c <cmd> >> capture 2>&1`: the exit status, or
@@ -91,6 +93,7 @@ fn run_one(cmd: &[u8], env: &TestEnv, capture: &File, stdin: Stdio) -> i32 {
             Some(r) => c.env("AI_RUNNER", r),
             None => c.env_remove("AI_RUNNER"),
         };
+        c.envs(env.env.iter().map(|(k, v)| (k, v)));
         c.arg(env.timeout_sec.to_string())
             .arg("bash")
             .arg("-c")

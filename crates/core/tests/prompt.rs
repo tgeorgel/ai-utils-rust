@@ -130,7 +130,7 @@ fn env(task: &str, project_extra: &str) -> Env {
 
 fn work(e: &Env, project: &str, provider: &dyn Provider) -> (String, Option<PathBuf>, String) {
     let mut err = Vec::new();
-    let (p, wd) = work_prompt(&e.ctx, &e.task, project, provider, &mut err).unwrap();
+    let (p, wd) = work_prompt(&e.ctx, &e.task, project, provider, None, &mut err).unwrap();
     (p, wd, String::from_utf8(err).unwrap())
 }
 
@@ -201,7 +201,7 @@ fn work_prompt_unreadable_task_is_an_error_before_instructions() {
 
     std::fs::remove_file(&e.task).unwrap();
     let mut err = Vec::new();
-    let r = work_prompt(&e.ctx, &e.task, "p", &Stub::default(), &mut err);
+    let r = work_prompt(&e.ctx, &e.task, "p", &Stub::default(), None, &mut err);
     assert_eq!(r.unwrap_err().kind(), io::ErrorKind::NotFound);
     assert_eq!(String::from_utf8(err).unwrap(), "");
 }

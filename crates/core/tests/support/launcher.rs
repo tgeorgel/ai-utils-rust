@@ -327,7 +327,8 @@ impl Fixture {
     }
 
     /// A git repository at `$HOME/<rel>` (canonical path): branch `main`, the
-    /// local config of the Global Constraints, and one commit of `file.txt`
+    /// local config of the Global Constraints plus `core.hooksPath` (its own
+    /// `.git/hooks`, absolute), and one commit of `file.txt`
     /// and `sub/inner.txt`, as `test_worktree.sh` builds its `$REPO`.
     pub fn git_repo(&self, rel: &str) -> PathBuf {
         let repo = self.root().join(rel);
@@ -341,6 +342,14 @@ impl Fixture {
         ] {
             git_in(&repo, &["config", k, v]);
         }
+        // A developer's global `core.hooksPath` must not change results. An
+        // absolute path: a relative one is resolved inside each linked
+        // worktree, whose `.git` is a file, and its hooks would never run.
+        let hooks = repo.join(".git/hooks");
+        git_in(
+            &repo,
+            &["config", "core.hooksPath", &hooks.to_string_lossy()],
+        );
         fs::write(repo.join("file.txt"), "one\n").expect("write file.txt");
         fs::write(repo.join("sub/inner.txt"), "sub\n").expect("write inner.txt");
         git_in(&repo, &["add", "-A"]);

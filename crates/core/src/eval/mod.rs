@@ -58,6 +58,10 @@ pub struct EvalArgs<'a> {
     /// `--model`.
     pub model_flag: Option<&'a str>,
     pub worktree: Option<&'a WorktreeInputs>,
+    /// Variables the caller exported, which bash's `ai-eval` inherits and
+    /// passes on to the test commands and the grader's call (`ai-task`'s
+    /// worktree triple). `ai_runner` is added to the grader's on top.
+    pub env: &'a [(String, String)],
 }
 
 /// `ai-eval`'s exit status. The numbers are the interface `ai-task` branches
@@ -153,6 +157,7 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
         timeout_sec: cfg.test_timeout_sec(),
         timeout_min: cfg.test_timeout_min_raw(),
         ai_runner: args.ai_runner,
+        env: args.env,
     };
     let tests = match tests_cmd::run_tests(&task, &env, err) {
         Ok(t) => t,
@@ -167,6 +172,16 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
         });
     }
     grade(ctx, args, &task, err)
+}
+
+/// The grader call's environment: `ai-eval`'s own, so the exported
+/// variables plus `AI_RUNNER` when the caller set it.
+fn grader_env(args: &EvalArgs) -> Vec<(String, String)> {
+    let mut env = args.env.to_vec();
+    if let Some(r) = args.ai_runner {
+        env.push(("AI_RUNNER".to_owned(), r.to_owned()));
+    }
+    env
 }
 
 /// `${v:-}` tests: an empty value is unset.
@@ -242,6 +257,7 @@ fn grade(ctx: &Ctx, args: &EvalArgs, task: &[u8], err: &mut dyn Write) -> Evalua
         timeout: Duration::from_secs(cfg.eval_timeout_sec()),
         json_out: json.path().to_path_buf(),
         err_out: errf.path().to_path_buf(),
+        env: grader_env(args),
     };
     let status = provider.run(&req).unwrap_or_else(|e| {
         let _ = writeln!(err, "ai-eval: ai_run: {e}");

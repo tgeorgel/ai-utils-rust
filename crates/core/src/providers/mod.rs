@@ -24,6 +24,11 @@ pub struct RunRequest {
     pub json_out: PathBuf,
     /// Raw stderr of the CLI.
     pub err_out: PathBuf,
+    /// Environment variables the call gets on top of the provider's own:
+    /// what bash had exported when it called `ai_run` (an isolated run's
+    /// `AI_WORKTREE` triple, the grader's `AI_RUNNER`). Empty for a shared
+    /// project's work call.
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

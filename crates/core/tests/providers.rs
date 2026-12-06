@@ -68,6 +68,7 @@ fn request(tmp: &Path) -> RunRequest {
         timeout: Duration::from_secs(90),
         json_out: tmp.join("out.json"),
         err_out: tmp.join("out.err"),
+        env: Vec::new(),
     }
 }
 

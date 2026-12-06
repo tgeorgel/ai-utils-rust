@@ -17,6 +17,7 @@ pub mod eval;
 pub mod gitrepo;
 pub mod launcher;
 pub mod run;
+pub mod wtrun;
 
 use std::path::Path;
 

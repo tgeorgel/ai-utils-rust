@@ -1,6 +1,7 @@
 //! The run prompts and the result report of `ai-task --run`: the work
-//! prompt (l.788–842), the strategy prompt (l.1127–1140), and the report's
-//! header, body and footer (l.786, l.943–990).
+//! prompt (l.788–845, with the ISOLATED WORKTREE paragraph of l.815–837),
+//! the strategy prompt (l.1127–1140), and the report's header, body and
+//! footer (l.786, l.943–990).
 //!
 //! The texts are copied byte for byte from `ai-task`; `tests/prompt.rs`
 //! extracts them from the reference and compares. Prompts are `String`s: task
@@ -10,6 +11,8 @@
 use crate::ctx::Ctx;
 use crate::project::{project_instructions, project_working_dir_with_home};
 use crate::providers::Provider;
+use crate::run::Isolated;
+use crate::worktree::rewrite_workdir_paths;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -63,14 +66,74 @@ pub(crate) fn cat(file: &Path) -> String {
     cat_checked(file).unwrap_or_default()
 }
 
-/// The work prompt of a shared project (bash `PREAMBLE` + blank line +
-/// `TASK_TEXT`) and the working directory to run in.
+/// The ISOLATED WORKTREE paragraph, in parts around `$WORKTREE`,
+/// `$WORKTREE_BRANCH`, `$MAIN_WORKDIR` (twice) and `${CONTAINER_NOTE}`.
+const ISOLATED: [&str; 6] = [
+    "ISOLATED WORKTREE: this task runs in its own git worktree, ",
+    ", on branch ",
+    ". That directory is your working copy and the only place you change files. Wherever the project file, its instructions or this task name the project working directory ",
+    ", in any spelling including one starting with ~/, use ",
+    " instead; paths in the task below have already been rewritten that way. Never edit files under ",
+    " outside the worktree: other work lives there.",
+];
+
+/// What follows `${CONTAINER_NOTE}`.
+const ISOLATED_TAIL: &str = " Do not commit, switch branches, create branches or remove the worktree: when the task passes evaluation, the pipeline commits this branch itself, using your ## Suggested Commit Message.";
+
+/// The container note, around `$CONTAINER_PATH` and `$CONTAINER_WT`.
+const CONTAINER_NOTE: [&str; 3] = [
+    " Inside a container that mounts the repository at ",
+    ", the same working copy is ",
+    ".",
+];
+
+/// `$(rewrite_workdir_paths … 2>/dev/null)` of an isolated run: its
+/// stderr line dropped, trailing newlines removed (NULs too, as `$(...)`
+/// drops them).
+fn rewritten(iso: &Isolated, input: &[u8], home: &Path) -> String {
+    let mut out = rewrite_workdir_paths(
+        input,
+        &iso.main_workdir,
+        &iso.worktree,
+        &iso.container_path,
+        home,
+        &mut std::io::sink(),
+    );
+    out.retain(|&b| b != 0);
+    strip(&String::from_utf8_lossy(&out)).to_owned()
+}
+
+/// The ISOLATED WORKTREE paragraph of `iso`, with the container note when
+/// the container path rewrites to somewhere else.
+fn isolated_paragraph(iso: &Isolated, home: &Path) -> String {
+    let wt = iso.worktree.to_string_lossy();
+    let main = iso.main_workdir.to_string_lossy();
+    let mut note = String::new();
+    if !iso.container_path.is_empty() {
+        let cwt = rewritten(iso, format!("{}\n", iso.container_path).as_bytes(), home);
+        if cwt != iso.container_path {
+            note = format!(
+                "{}{}{}{cwt}{}",
+                CONTAINER_NOTE[0], iso.container_path, CONTAINER_NOTE[1], CONTAINER_NOTE[2]
+            );
+        }
+    }
+    format!(
+        "{}{wt}{}{}{}{main}{}{wt}{}{main}{}{note}{ISOLATED_TAIL}",
+        ISOLATED[0], ISOLATED[1], iso.branch, ISOLATED[2], ISOLATED[3], ISOLATED[4], ISOLATED[5]
+    )
+}
+
+/// The work prompt (bash `PREAMBLE` + blank line + `TASK_TEXT`) and the
+/// working directory to run in.
 ///
 /// `project` is the task's raw `## Project` value. When `projects/<project>.md`
 /// exists, the PROJECT CONTEXT paragraph is added, and its working directory
-/// is used when it is a directory. Project instructions and the provider's
-/// extra follow, each after a blank line, when not empty. Warnings from
-/// `project_instructions` go to `err`.
+/// is used when it is a directory. For an isolated run (`isolated`), the
+/// working directory is the worktree, the task text is rewritten to point
+/// at it, and the ISOLATED WORKTREE paragraph follows. Project instructions
+/// and the provider's extra follow, each after a blank line, when not
+/// empty. Warnings from `project_instructions` go to `err`.
 ///
 /// A task file that cannot be read is an error, returned before the project
 /// instructions are read: bash's `TASK_TEXT=$(cat …)` stops the run there
@@ -80,6 +143,7 @@ pub fn work_prompt(
     task_file: &Path,
     project: &str,
     provider: &dyn Provider,
+    isolated: Option<&Isolated>,
     err: &mut dyn Write,
 ) -> std::io::Result<(String, Option<PathBuf>)> {
     let mut preamble = PREAMBLE.to_owned();
@@ -95,7 +159,14 @@ pub fn work_prompt(
                 .filter(|wd| wd.is_dir());
         }
     }
-    let task_text = cat_checked(task_file)?;
+    let mut task_text = cat_checked(task_file)?;
+    if let Some(iso) = isolated {
+        workdir = Some(iso.worktree.clone());
+        // `< "$TASK_FILE"`: bash read it a moment ago with `cat`.
+        task_text = rewritten(iso, &std::fs::read(task_file)?, &ctx.home);
+        preamble.push_str("\n\n");
+        preamble.push_str(&isolated_paragraph(iso, &ctx.home));
+    }
     let instructions = project_instructions(&ctx.tree, project, &ctx.home, err);
     for block in [
         strip(&instructions),

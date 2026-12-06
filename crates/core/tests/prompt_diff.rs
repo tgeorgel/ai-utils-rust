@@ -135,7 +135,7 @@ fn run(c: &Case) -> Sides {
     let project = project_from_task_file(&rtask);
     let mut err = Vec::new();
     let (prompt, workdir) =
-        work_prompt(&ctx, &rtask, &project, provider.as_ref(), &mut err).unwrap();
+        work_prompt(&ctx, &rtask, &project, provider.as_ref(), None, &mut err).unwrap();
     let model = provider.model_alias(&model_from_task_file(&rtask));
     let (json, errf) = (rx.root().join("json.tmp"), rx.root().join("err.tmp"));
     let req = RunRequest {
@@ -145,6 +145,7 @@ fn run(c: &Case) -> Sides {
         timeout: Duration::from_secs(2700),
         json_out: json.clone(),
         err_out: errf.clone(),
+        env: Vec::new(),
     };
     provider.run(&req).unwrap();
     let rust_call = Call {

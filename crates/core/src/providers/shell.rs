@@ -1,7 +1,8 @@
 //! A provider implemented by a bash file defining the six contract
 //! functions. Each call sources the file in a fresh `bash` and runs one
 //! function, with every config key exported as an environment variable
-//! (bash `load_config` makes them shell variables of the caller).
+//! (bash `load_config` makes them shell variables of the caller), and for
+//! `ai_run` the request's `env` on top.
 
 use super::{CONTRACT_FUNCTIONS, LoadError, Provider, RunRequest};
 use crate::config::Config;
@@ -112,7 +113,10 @@ impl Provider for ShellProvider {
             req.json_out.as_os_str(),
             req.err_out.as_os_str(),
         ];
-        let status = self.call("ai_run", &args).status()?;
+        let status = self
+            .call("ai_run", &args)
+            .envs(req.env.iter().map(|(k, v)| (k, v)))
+            .status()?;
         Ok(exit_code(status))
     }
 
