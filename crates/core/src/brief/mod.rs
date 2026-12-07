@@ -4,5 +4,6 @@ pub mod criteria;
 pub mod extract;
 pub mod graph;
 pub mod lint;
+pub mod prompt;
 pub mod stamp;
 mod text;
