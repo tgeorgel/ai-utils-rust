@@ -12,6 +12,7 @@ pub mod picker;
 pub mod precondition;
 pub mod project;
 pub mod prompt;
+pub mod propose;
 pub mod providers;
 pub mod queue;
 pub mod run;

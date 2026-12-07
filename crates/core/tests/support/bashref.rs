@@ -169,3 +169,17 @@ pub fn joined(pieces: &[&str], names: &[&str]) -> String {
     }
     out
 }
+
+/// The Python program of `ai-propose`'s `edit_engine`: the body of its
+/// `python3 -I - "$@" <<'PY'` heredoc, from the line after that one to the
+/// line `PY` (excluded).
+pub fn propose_engine_py() -> String {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/ai-utils/ai-propose");
+    let src = std::fs::read_to_string(path).expect("read reference ai-propose");
+    let open = "    python3 -I - \"$@\" <<'PY'\n";
+    assert_eq!(src.matches(open).count(), 1, "edit_engine heredoc moved");
+    let body = &src[src.find(open).unwrap() + open.len()..];
+    let end = body.find("\nPY\n").expect("heredoc end");
+    format!("{}\n", &body[..end])
+}
