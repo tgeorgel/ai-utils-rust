@@ -20,7 +20,7 @@ fn records(bytes: &[u8]) -> Vec<&[u8]> {
 }
 
 /// `[ -f "$file" ] || return 1`.
-fn require_file(path: &Path) -> io::Result<()> {
+pub(crate) fn require_file(path: &Path) -> io::Result<()> {
     if path.is_file() {
         Ok(())
     } else {
@@ -31,26 +31,29 @@ fn require_file(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `/^## Awaiting-Eval([[:space:]]|$)/`.
-fn is_awaiting_heading(line: &[u8]) -> bool {
-    match line.strip_prefix(b"## Awaiting-Eval") {
+/// `/^<heading>([[:space:]]|$)/`.
+fn is_heading(line: &[u8], heading: &[u8]) -> bool {
+    match line.strip_prefix(heading) {
         Some([]) => true,
         Some([b, ..]) => matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r'),
         None => false,
     }
 }
 
-/// `strip_awaiting_eval_section` (l.609): every `## Awaiting-Eval` section
-/// removed, heading through the line before the next `## ` line. The file
-/// is rewritten even with no section, so a missing final newline is added.
-/// An error when the path is not a regular file (bash `return 1`).
-pub fn strip_awaiting_eval_section(path: &Path) -> io::Result<()> {
-    require_file(path)?;
-    let bytes = std::fs::read(path)?;
+/// The section-skipping awk of lib.sh's `strip_*_section` functions:
+/// ```text
+/// /^<heading>([[:space:]]|$)/ { skip=1; next }
+/// skip && /^## / { skip=0 }
+/// skip { next }
+/// { print }
+/// ```
+/// Every `<heading>` section removed, heading through the line before the
+/// next `## ` line; every record kept ends in `\n`.
+pub(crate) fn strip_section(bytes: &[u8], heading: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() + 1);
     let mut skip = false;
-    for line in records(&bytes) {
-        if is_awaiting_heading(line) {
+    for line in records(bytes) {
+        if is_heading(line, heading) {
             skip = true;
             continue;
         }
@@ -62,10 +65,26 @@ pub fn strip_awaiting_eval_section(path: &Path) -> io::Result<()> {
             out.push(b'\n');
         }
     }
+    out
+}
+
+/// `> "$tmp" && mv "$tmp" "$file"`: `bytes` written to `<file>.tmp`, then
+/// renamed over the file (the mode of a fresh file, not mktemp's 0600).
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    std::fs::write(&tmp, out)?;
+    std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
+}
+
+/// `strip_awaiting_eval_section` (l.609): every `## Awaiting-Eval` section
+/// removed, heading through the line before the next `## ` line. The file
+/// is rewritten even with no section, so a missing final newline is added.
+/// An error when the path is not a regular file (bash `return 1`).
+pub fn strip_awaiting_eval_section(path: &Path) -> io::Result<()> {
+    require_file(path)?;
+    let bytes = std::fs::read(path)?;
+    replace(path, &strip_section(&bytes, b"## Awaiting-Eval"))
 }
 
 /// `set_awaiting_eval` (l.628): any section replaced by

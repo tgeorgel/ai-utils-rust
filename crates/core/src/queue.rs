@@ -33,12 +33,18 @@ pub fn task_name(path: &Path) -> String {
     task_stem(path).to_string_lossy().into_owned()
 }
 
-/// `inbox_by_age` (ai-task): `find "$INBOX" -maxdepth 1 -type f -name '*.md'
-/// -printf '%T@ %p\n' | sort -n | cut -d' ' -f2-`. Regular files only
-/// (symlinks are not followed), oldest mtime first at full precision, ties by
-/// path bytes (the `sort` last-resort comparison).
+/// `inbox_by_age` (ai-task): [`md_by_age`] of the inbox.
 pub fn inbox_by_age(tree: &Tree) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(tree.inbox()) else {
+    md_by_age(&tree.inbox())
+}
+
+/// `find DIR -maxdepth 1 -type f -name '*.md' -printf '%T@ %p\n' | sort -n |
+/// cut -d' ' -f2-` (`inbox_by_age` in ai-task, the oldest brief in
+/// ai-brief). Regular files only (symlinks are not followed), oldest mtime
+/// first at full precision, ties by path bytes (the `sort` last-resort
+/// comparison). A missing directory lists nothing.
+pub fn md_by_age(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut v: Vec<(SystemTime, PathBuf)> = rd
