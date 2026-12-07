@@ -100,3 +100,42 @@ pub fn call(func: &str, args: &[&str], env: &[(&str, &str)]) -> BashOut {
         status: out.status.code().unwrap_or(-1),
     }
 }
+
+/// `reference/ai-utils/ai-scheduled`.
+pub fn ai_scheduled_source() -> String {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/ai-utils/ai-scheduled");
+    std::fs::read_to_string(path).expect("read reference ai-scheduled")
+}
+
+/// The definitions of `names` cut out of a bash source, in that order, so a
+/// test can source them next to `lib.sh` without running the script: from
+/// the line starting `name() {` through the next line starting `}`, or that
+/// line alone when it closes its own body (`name() { …; }`). Each name must
+/// be defined exactly once.
+pub fn cut_functions(src: &str, names: &[&str]) -> String {
+    let lines: Vec<&str> = src.split_inclusive('\n').collect();
+    let mut out = String::new();
+    for name in names {
+        let open = format!("{name}() {{");
+        let starts: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].starts_with(&open))
+            .collect();
+        assert_eq!(starts.len(), 1, "{name}: defined {} times", starts.len());
+        let first = starts[0];
+        let last = if lines[first].trim_end().ends_with('}') {
+            first
+        } else {
+            (first + 1..lines.len())
+                .find(|&i| lines[i].starts_with('}'))
+                .unwrap_or_else(|| panic!("{name}: no closing }}"))
+        };
+        for line in &lines[first..=last] {
+            out.push_str(line);
+        }
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}

@@ -200,7 +200,9 @@ fn settings_fall_back_like_bash() {
             mail_reply_to: None,
             mail_cmd: "s-nail".into(),
             messages_max: 3,
+            messages_max_raw: "3".into(),
             briefs_max: 2,
+            briefs_max_raw: "2".into(),
         }
     );
     let s = Settings::from_config(&Config::parse(
@@ -221,7 +223,9 @@ agent_messages_max=7\nagent_briefs_max=-1\n",
             mail_reply_to: Some("r@example.test".into()),
             mail_cmd: "/bin/m".into(),
             messages_max: 7,
+            messages_max_raw: "7".into(),
             briefs_max: 2,
+            briefs_max_raw: "2".into(),
         }
     );
 }

@@ -11,6 +11,7 @@
 //! failed write there ends the sweep ([`JobsOutcome::Aborted`]); Rust
 //! prints its own one-line error where bash prints the tool's.
 
+pub mod agent;
 pub mod template;
 
 use crate::config::Config;
@@ -37,7 +38,9 @@ pub struct Settings {
     /// `${plan_ahead_max:-5}`, as written (the planner prompt; a
     /// non-numeric value never caps).
     pub plan_ahead_max_raw: String,
-    /// `agent_memory_lines`; 0 and non-numeric mean 40.
+    /// `agent_memory_lines` as bash's `tail -n` reads it: empty,
+    /// non-digit or exactly `0` mean 40; `00` stays 0 (no memory at all);
+    /// a count past `u32::MAX` saturates, as GNU `tail` does.
     pub memory_lines: u32,
     pub brain_root: PathBuf,
     pub mail_to: Option<String>,
@@ -46,8 +49,33 @@ pub struct Settings {
     pub mail_cmd: String,
     /// `agent_messages_max`: empty or a non-digit gives 3.
     pub messages_max: u64,
+    /// `$AGENT_MESSAGES_MAX` as text (`03` stays `03`): the routes spec
+    /// prints it.
+    pub messages_max_raw: String,
     /// `agent_briefs_max`: empty or a non-digit gives 2.
     pub briefs_max: u64,
+    /// `$AGENT_BRIEFS_MAX` as text.
+    pub briefs_max_raw: String,
+}
+
+/// `${key:-default}`, then `case … in ''|*[!0-9]*) default`, as text.
+fn digits_raw_or(cfg: &Config, key: &str, default: &str) -> String {
+    cfg.get(key)
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or(default)
+        .to_owned()
+}
+
+/// `AGENT_MEMORY_LINES` (l.143–145): `''|*[!0-9]*|0) 40`. Bash keeps `00`,
+/// which `tail -n` reads as 0, so this is read from the raw value and not
+/// from `Config::agent_memory_lines`.
+fn memory_lines(cfg: &Config) -> u32 {
+    let raw = digits_raw_or(cfg, "agent_memory_lines", "40");
+    if raw == "0" {
+        return 40;
+    }
+    raw.parse::<u64>()
+        .map_or(u32::MAX, |n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 /// `${key:-default}`, then `case … in ''|*[!0-9]*) default`.
@@ -64,13 +92,15 @@ impl Settings {
             timeout_min: cfg.scheduled_timeout_min(),
             timeout_min_raw: cfg.scheduled_timeout_min_raw().to_owned(),
             plan_ahead_max_raw: cfg.plan_ahead_max_raw().to_owned(),
-            memory_lines: cfg.agent_memory_lines(),
+            memory_lines: memory_lines(cfg),
             brain_root: cfg.brain_root(),
             mail_to: cfg.agent_mail_to(),
             mail_reply_to: non_empty("agent_mail_reply_to"),
             mail_cmd: non_empty("agent_mail_cmd").unwrap_or_else(|| "s-nail".to_owned()),
             messages_max: digits_or(cfg, "agent_messages_max", 3),
+            messages_max_raw: digits_raw_or(cfg, "agent_messages_max", "3"),
             briefs_max: digits_or(cfg, "agent_briefs_max", 2),
+            briefs_max_raw: digits_raw_or(cfg, "agent_briefs_max", "2"),
         }
     }
 }
