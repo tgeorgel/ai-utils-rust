@@ -211,8 +211,18 @@ impl Config {
     pub fn scheduled_timeout_min(&self) -> u64 {
         self.number("scheduled_timeout_min", 30)
     }
+    /// `${scheduled_timeout_min:-30}`, as written: ai-scheduled prints it
+    /// in its log lines.
+    pub fn scheduled_timeout_min_raw(&self) -> &str {
+        self.non_empty("scheduled_timeout_min").unwrap_or("30")
+    }
     pub fn plan_ahead_max(&self) -> u32 {
         self.number("plan_ahead_max", 5)
+    }
+    /// `${plan_ahead_max:-5}`, as written: the planner puts it in its prompt
+    /// and compares with `[ -ge ]`, so it is never parsed here.
+    pub fn plan_ahead_max_raw(&self) -> &str {
+        self.non_empty("plan_ahead_max").unwrap_or("5")
     }
     /// `0` and non-numeric values mean 40, like ai-scheduled and lib.sh.
     pub fn agent_memory_lines(&self) -> u32 {

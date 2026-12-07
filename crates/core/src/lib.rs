@@ -14,6 +14,7 @@ pub mod prompt;
 pub mod providers;
 pub mod queue;
 pub mod run;
+pub mod scheduled;
 pub mod suggest;
 pub mod sweep;
 pub mod taskedit;

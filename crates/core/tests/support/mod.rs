@@ -20,6 +20,7 @@ pub mod g0;
 pub mod gitrepo;
 pub mod launcher;
 pub mod run;
+pub mod sched;
 pub mod wtrun;
 
 use std::path::Path;
