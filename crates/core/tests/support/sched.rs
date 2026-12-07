@@ -28,6 +28,7 @@ pub const MAILER: &str = r#"#!/bin/bash
 n=$(ls "$MAIL_LOG" 2>/dev/null | wc -l)
 d="$MAIL_LOG/$n"; mkdir -p "$d"
 printf '%s\n' "$@" > "$d/args"
+printf '%s\n' "$PATH" > "$d/path"
 cat > "$d/body"
 exit "${MAIL_EXIT:-0}"
 "#;
@@ -145,15 +146,24 @@ pub struct Side {
     pub notifications: Vec<String>,
     /// `ai_run` calls made, in order.
     pub calls: Vec<Call>,
-    /// Mails sent: arguments and body, as bytes (a subject cut at 200
-    /// bytes can split a character).
-    pub mails: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Mails sent: arguments, body and `PATH`, as bytes (a subject cut at
+    /// 200 bytes can split a character).
+    pub mails: Vec<Mail>,
     /// Every file under `tasks/`: relative path to (lossy) content.
     pub tree: BTreeMap<String, String>,
     /// Every directory under `tasks/`, relative.
     pub dirs: Vec<String>,
     /// Every file under `<brain_root>/personal/journal/`.
     pub journal: BTreeMap<String, String>,
+}
+
+/// One mail as the recording mailer saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mail {
+    pub args: Vec<u8>,
+    pub body: Vec<u8>,
+    /// The mailer's `PATH`, masked, with its trailing newline.
+    pub path: String,
 }
 
 /// One `ai_run` call as `script.sh` recorded it, masked.
@@ -259,7 +269,7 @@ fn walk(fx: &Fixture, base: &Path) -> (BTreeMap<String, String>, Vec<String>) {
     (files, dirs)
 }
 
-pub fn mails(fx: &Fixture) -> Vec<(Vec<u8>, Vec<u8>)> {
+pub fn mails(fx: &Fixture) -> Vec<Mail> {
     let dir = fx.root().join("mail");
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
@@ -270,7 +280,11 @@ pub fn mails(fx: &Fixture) -> Vec<(Vec<u8>, Vec<u8>)> {
         .iter()
         .map(|d| {
             let r = |f: &str| std::fs::read(d.join(f)).unwrap_or_default();
-            (r("args"), r("body"))
+            Mail {
+                args: r("args"),
+                body: r("body"),
+                path: super::mask(&String::from_utf8_lossy(&r("path")), fx.root()),
+            }
         })
         .collect()
 }

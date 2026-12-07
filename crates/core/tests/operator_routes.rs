@@ -122,14 +122,14 @@ impl T {
     fn mails(&self) -> Vec<(Vec<String>, String)> {
         support::sched::mails(&self.fx)
             .into_iter()
-            .map(|(a, b)| {
+            .map(|m| {
                 (
-                    String::from_utf8(a)
+                    String::from_utf8(m.args)
                         .unwrap()
                         .lines()
                         .map(str::to_owned)
                         .collect(),
-                    String::from_utf8(b).unwrap(),
+                    String::from_utf8(m.body).unwrap(),
                 )
             })
             .collect()

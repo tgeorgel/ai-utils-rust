@@ -190,6 +190,16 @@ fn monitor_config_readout_matches_bash() {
         s.stdout
     );
     assert_eq!(s.mails.len(), 3);
+    // Bash and Rust agree (the differential), and both are non-empty and
+    // carry `<home>/.local/bin:` (home is the masked fixture root).
+    for m in &s.mails {
+        assert!(m.path.starts_with("<TREE>/.local/bin:"), "{:?}", m.path);
+    }
+    assert!(
+        s.calls[0].path.contains("/.local/bin"),
+        "{:?}",
+        s.calls[0].path
+    );
     assert_eq!(s.tree["scheduled/.state/w.memory.md"], "");
     assert_eq!(s.calls[0].args, ["stub-large", "", "420"]);
 }
