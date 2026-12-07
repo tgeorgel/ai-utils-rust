@@ -96,9 +96,14 @@ impl Fixture {
             fs::create_dir_all(root.join(sub)).expect("create fixture subdir");
         }
         let reference = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/ai-utils");
-        for name in ["ai-task", "ai-eval", "ai-brief", "ai-briefs", "lib.sh"] {
+        for name in ["ai-task", "ai-eval", "ai-briefs", "lib.sh"] {
             fs::copy(reference.join(name), root.join("app").join(name)).expect("copy reference");
         }
+        // `ai-brief` with the example-name substitution (`bashref::ai_brief_source`).
+        write_executable(
+            &root.join("app/ai-brief"),
+            &super::bashref::ai_brief_source(),
+        );
         write_executable(&root.join("bin/tmux"), TMUX_STUB);
         write_executable(&root.join("bin/notify-send"), NOTIFY_STUB);
         let date_shim = DATE_SHIM.replace("$AIU_REAL_DATE", &real_date().to_string_lossy());

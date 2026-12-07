@@ -5,6 +5,8 @@
 //! given bash's double-quote semantics here (quote removal, `\$`, the
 //! interpolations), so these tests run without bash.
 
+mod support;
+
 use ai_core::brief::prompt::{decomposition_prompt, repair_prompt, work_prompt};
 use ai_core::config::Config;
 use ai_core::ctx::Ctx;
@@ -15,11 +17,9 @@ use std::path::{Path, PathBuf};
 const TODAY: &str = "2026-12-06";
 const RUNNER: &str = "alpha";
 
+/// `ai-brief`, with the example-name substitution (`bashref::ai_brief_source`).
 fn reference() -> String {
-    std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/ai-utils/ai-brief"),
-    )
-    .expect("read reference ai-brief")
+    support::bashref::ai_brief_source()
 }
 
 /// The text between `start` (excluded) and the first `end` after it.
@@ -140,6 +140,16 @@ fn env(brief: &str, projects: &[(&str, &str)]) -> Env {
 }
 
 const PROJECT_P: &str = "# p\n\n## Working Directory\n@WD@\n";
+
+/// The one departure from bash's text: the grep example names no real event
+/// (`support::bashref::ai_brief_source`).
+#[test]
+fn preamble_example_names_no_real_event() {
+    let (p, _) = env("# B\n", &[]).render();
+    let n = p.preamble.matches(" Christmas Party").count();
+    assert_eq!(n, 1, "{}", p.preamble);
+    assert_eq!(p.preamble.matches("'Acme Christmas Party'").count(), n);
+}
 
 #[test]
 fn preamble_is_reference_text() {
