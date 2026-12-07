@@ -463,3 +463,70 @@ fn fan_out_counts_failures() {
         "{out}"
     );
 }
+
+#[test]
+fn mkdir_failure_aborts_after_trying_all() {
+    let fx = Fx::new(CONFIG);
+    fx.put("briefs/a.md", "x\n", 100);
+    let run = fx.put("run", "not a directory\n", 100);
+    let spawner = Rec::default();
+    let (o, out, err) = fx.launch_with(None, None, &Live::default(), &spawner);
+    assert!(
+        matches!(o, LaunchOutcome::Aborted { status: 1, .. }),
+        "{o:?}"
+    );
+    assert_eq!(out, "");
+    assert_eq!(
+        err,
+        format!(
+            "mkdir: cannot create directory '{}': File exists\n",
+            run.display()
+        )
+    );
+    // mkdir -p went on to the next directory.
+    assert!(fx.tasks().join("backlog-for-review").is_dir());
+    assert!(fx.tasks().join("briefs/a.md").exists());
+    assert!(spawner.0.borrow().is_empty());
+}
+
+#[test]
+fn fan_out_mkdir_failure() {
+    let fx = Fx::new(CONFIG);
+    fs::remove_dir(fx.tasks().join("briefs")).unwrap();
+    let briefs = fx.put("briefs", "not a directory\n", 100);
+    let (s, out, err) = fx.all(None, &Rec::default());
+    assert_eq!((s, out.as_str()), (1, ""));
+    assert_eq!(
+        err,
+        format!(
+            "mkdir: cannot create directory '{}': File exists\n",
+            briefs.display()
+        )
+    );
+}
+
+#[test]
+fn symlink_in_run_to_elsewhere_aborts() {
+    let fx = Fx::new(CONFIG);
+    let target = fx.put("elsewhere/t.md", "x\n", 50);
+    fs::create_dir_all(fx.tasks().join("run")).unwrap();
+    let link = fx.tasks().join("run/link.md");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let spawner = Rec::default();
+    let (o, out, err) = fx.launch_with(None, Some(&link), &Live::default(), &spawner);
+    assert!(
+        matches!(o, LaunchOutcome::Aborted { status: 1, .. }),
+        "{o:?}"
+    );
+    assert_eq!(out, "");
+    assert_eq!(
+        err,
+        format!(
+            "ai-brief: '{}' and '{}' are the same file\n",
+            link.display(),
+            link.display()
+        )
+    );
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(spawner.0.borrow().is_empty());
+}

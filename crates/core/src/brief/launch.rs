@@ -139,8 +139,32 @@ fn already_in_run(f: &Path, run: &Path) -> bool {
     parent == fs::canonicalize(run).ok()
 }
 
+/// `mkdir -p DIR`: on failure, GNU `mkdir`'s line on `err`, and that line.
+fn mkdir_p(d: &Path, err: &mut dyn Write) -> Result<(), String> {
+    fs::create_dir_all(d).map_err(|e| {
+        let message = format!(
+            "mkdir: cannot create directory '{}': {}",
+            d.display(),
+            io_text(&e)
+        );
+        let _ = writeln!(err, "{message}");
+        message
+    })
+}
+
+/// The brief's own directory entry is `run/<name>`: its parent directory
+/// (symlinks resolved, the entry itself not) is `run/`.
+fn same_entry(f: &Path, run: &Path) -> bool {
+    f.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|p| fs::canonicalize(p).ok())
+        .is_some_and(|p| fs::canonicalize(run).is_ok_and(|r| p == r))
+}
+
 /// One `ai-brief [--runner NAME] [brief.md]`. `brief`: the named brief
-/// (empty means absent), shown as given in messages.
+/// (empty means absent), absolute: core resolves no cwd. Bash echoes the
+/// argument as typed in `Brief file not found`; here it is echoed as passed,
+/// so a relative argument's message is the 1c shim's concern.
 pub fn launch(
     ctx: &Ctx,
     runner_flag: Option<&str>,
@@ -186,15 +210,20 @@ pub fn launch(
         return LaunchOutcome::CooldownSkip;
     }
 
+    // `mkdir -p` tries every directory, then fails.
+    let mut failed = None;
     for d in [
         tree.briefs(),
         tree.briefs_done(),
         tree.run(),
         tree.backlog_review(),
     ] {
-        if let Err(e) = fs::create_dir_all(&d) {
-            return abort(err, format!("{}: {}", d.display(), io_text(&e)));
+        if let Err(message) = mkdir_p(&d, err) {
+            failed.get_or_insert(message);
         }
+    }
+    if let Some(message) = failed {
+        return LaunchOutcome::Aborted { message, status: 1 };
     }
 
     let brief_file = match brief {
@@ -233,6 +262,19 @@ pub fn launch(
     let brief_file = if already_in_run(&brief_file, &run) {
         brief_file
     } else {
+        // A symlink in run/ that points elsewhere: `mv` refuses to move an
+        // entry onto itself.
+        let dest = run.join(brief_file.file_name().unwrap_or_default());
+        if same_entry(&brief_file, &run) {
+            return abort(
+                err,
+                format!(
+                    "'{}' and '{}' are the same file",
+                    brief_file.display(),
+                    dest.display()
+                ),
+            );
+        }
         if let Err(e) = mv(&brief_file, &run) {
             return abort(err, format!("{}: {}", brief_file.display(), io_text(&e)));
         }
@@ -296,8 +338,7 @@ pub fn launch_all(
 ) -> u8 {
     let tree = &ctx.tree;
     let briefs = tree.briefs();
-    if let Err(e) = fs::create_dir_all(&briefs) {
-        let _ = writeln!(err, "ai-briefs: {}: {}", briefs.display(), io_text(&e));
+    if mkdir_p(&briefs, err).is_err() {
         return 1;
     }
     let list = glob_md(&briefs);

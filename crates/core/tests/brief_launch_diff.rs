@@ -67,6 +67,9 @@ struct Scenario {
     /// `@x` stands for `<tasks>/x`.
     args: &'static [&'static str],
     active_session: Option<&'static str>,
+    /// A `set -e` stop on `mv`: bash prints `mv: …`, Rust `ai-brief: …`
+    /// (the recorded abort-site departure); the rest of the line is compared.
+    mv_abort: bool,
 }
 
 const ALPHA: &str = "default_runner=alpha\n";
@@ -86,6 +89,7 @@ fn sc(
         setup,
         args,
         active_session: None,
+        mv_abort: false,
     }
 }
 
@@ -116,6 +120,22 @@ fn cooldown(fx: &Fixture) {
     put(fx, "briefs/a.md", "x\n", 100);
     fs::write(fx.tasks().join(".auth-cooldown-alpha"), "").unwrap();
 }
+
+/// A fresh marker for `alpha` and one aged ten minutes for `beta`.
+fn aged_cooldowns(fx: &Fixture) {
+    put(fx, "briefs/a.md", "x\n", 100);
+    fs::write(fx.tasks().join(".auth-cooldown-alpha"), "").unwrap();
+    let beta = fx.tasks().join(".auth-cooldown-beta");
+    fs::write(&beta, "").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&beta)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(600))
+        .unwrap();
+}
+
+const FIVE_MIN: &str = "default_runner=alpha\nauth_cooldown_min=5\n";
 
 fn scenarios() -> Vec<Scenario> {
     vec![
@@ -216,6 +236,47 @@ fn scenarios() -> Vec<Scenario> {
             &["@briefs/x.md"],
             |fx| fs::create_dir_all(fx.tasks().join("briefs/x.md")).unwrap(),
         ),
+        sc(
+            "cooldown_minutes_from_config",
+            "ai-brief",
+            FIVE_MIN,
+            &[],
+            aged_cooldowns,
+        ),
+        sc(
+            "cooldown_expired",
+            "ai-brief",
+            FIVE_MIN,
+            &["--runner", "beta"],
+            aged_cooldowns,
+        ),
+        sc(
+            "mkdir_fails_after_trying_all",
+            "ai-brief",
+            ALPHA,
+            &[],
+            |fx| {
+                put(fx, "briefs/a.md", "x\n", 100);
+                put(fx, "run", "not a directory\n", 100);
+            },
+        ),
+        Scenario {
+            mv_abort: true,
+            ..sc(
+                "symlink_in_run_to_elsewhere",
+                "ai-brief",
+                ALPHA,
+                &["@run/link.md"],
+                |fx| {
+                    put(fx, "elsewhere/t.md", "x\n", 50);
+                    fs::create_dir_all(fx.tasks().join("run")).unwrap();
+                    link(fx, "elsewhere/t.md", "run/link.md");
+                },
+            )
+        },
+        sc("fan_out_mkdir_fails", "ai-briefs", ALPHA, &[], |fx| {
+            put(fx, "briefs", "not a directory\n", 100)
+        }),
         sc("fan_out_empty", "ai-briefs", "", &[], |_| {}),
         sc("fan_out_only_skipped_names", "ai-briefs", "", &[], |fx| {
             put(fx, "briefs/.dot.md", "x\n", 1);
@@ -422,8 +483,12 @@ fn launch_matches_bash() {
     let all = scenarios();
     for sc in &all {
         let (b, r) = (build(sc), build(sc));
-        let bash = bash_side(&b, sc);
+        let mut bash = bash_side(&b, sc);
         let rust = rust_side(&r, sc);
+        if sc.mv_abort {
+            assert!(bash.stderr.starts_with("mv: "), "{}: {bash:?}", sc.name);
+            bash.stderr = bash.stderr.replacen("mv: ", "ai-brief: ", 1);
+        }
         assert_eq!(rust, bash, "{}", sc.name);
         eprintln!(
             "  {}: exit {}, {} spawn(s)",
