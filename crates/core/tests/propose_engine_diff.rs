@@ -467,6 +467,18 @@ fn engine_matches_python() {
         between: None,
     });
     assert_eq!((b.status, b.stderr.as_str()), (1, "<TRACEBACK>\n"));
+
+    // a non-UTF-8 answer: the same (Ruling 1 names the answer too)
+    let mut answer = ANSWER.as_bytes().to_vec();
+    answer.extend(b"caf\xe9\n");
+    let (b, _) = run_case(&Case {
+        name: "non-UTF-8 answer",
+        files: base_files(FIRST.as_bytes()),
+        list: LIST.to_vec(),
+        answer,
+        between: None,
+    });
+    assert_eq!((b.status, b.stderr.as_str()), (1, "<TRACEBACK>\n"));
 }
 
 /// A tiny deterministic generator (no extra dependency).
