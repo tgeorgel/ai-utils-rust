@@ -211,11 +211,15 @@ fn planner_prompt_matches_bash() {
 
 /// Measures two `ls -t` readings the matrix cannot see.
 ///
-/// - nullglob (l.933) on and no `done/*.md`: bash runs a bare `ls -t`, so
-///   it summarises the working directory's files; a `.md` directory in
-///   `done/` has its contents listed apart, read against the cwd too. Rust
-///   never reads the cwd (a recorded departure): the sides are equal once
-///   bash's cwd entries are taken out.
+/// - nullglob (l.933) on and no `done/*.md` entry: bash runs a bare
+///   `ls -t`, so it summarises the working directory's files.
+/// - A `.md` directory in `done/`: `ls` prints its entries as bare names
+///   (no cwd listing), and bash's `[ -f ]` and awk read each against the
+///   cwd, so only a cwd file sharing a name with one of them (`inner.md`
+///   here) is summarised.
+///
+/// Rust never reads the cwd (a recorded departure): the sides are equal
+/// once bash's cwd entries are taken out.
 /// - A live symlink in `done/` is sorted by its own mtime, not its
 ///   target's (`ls -t` reads the link).
 #[test]
@@ -242,7 +246,7 @@ fn planner_done_listing_matches_bash() {
             "(none)",
         ),
         (
-            "md directory in done/",
+            "md directory in done/: an entry name read against the cwd",
             &|fx: &Fixture| {
                 from_cwd(fx, "inner.md");
                 put(fx, "done/x.md", "## Summary\nreal\n");

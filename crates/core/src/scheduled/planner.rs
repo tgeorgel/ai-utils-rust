@@ -19,11 +19,13 @@
 //! `$name` expansions (it holds no `\`, backtick or `"`).
 //! `tests/scheduled_planner.rs` derives it from the reference again.
 //!
-//! Departures (recorded): with `nullglob` on, an empty or unreadable
-//! `done/` turns `ls -t done/*.md` into `ls -t` of the working directory,
-//! whose files bash then summarises; Rust never reads the cwd and gives
-//! `(none)`. The same holds for the contents of a `.md` directory in
-//! `done/`. A non-numeric `plan_ahead_max` makes bash's `[` print one
+//! Departures (recorded): with `nullglob` on, a `done/` with no `*.md`
+//! entry (empty, unreadable or absent) turns `ls -t done/*.md` into `ls -t`
+//! of the working directory, whose files bash then summarises; Rust never
+//! reads the cwd and gives `(none)`. A `.md` directory in `done/` is listed
+//! by `ls` as its entries' bare names, each read against the cwd, so bash
+//! summarises a cwd file sharing a name with one of them; Rust lists
+//! nothing for the directory. A non-numeric `plan_ahead_max` makes bash's `[` print one
 //! error line per stub; Rust prints none (and, like bash, caps nothing).
 //! On an answer larger than the pipe buffer, bash's `printf | grep -qx`
 //! can fail with 141 under pipefail and miss a `NONE` line; Rust always

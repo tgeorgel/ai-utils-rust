@@ -12,7 +12,7 @@ mod support;
 use ai_core::scheduled::JobsOutcome;
 use chrono::{DateTime, FixedOffset};
 use std::fs;
-use support::g0::{G0, PASS, WORK};
+use support::g0::{AUTH_FAIL, G0, PASS, WORK};
 use support::launcher::{BashRun, FIXED_EPOCH, output_retrying};
 
 const DAY: i64 = 86_400;
@@ -129,6 +129,58 @@ fn interop_engines_share_state() {
 
     // Neither engine wrote into inbox/.
     assert!(!g.path("inbox").read_dir().unwrap().any(|_| true));
+}
+
+/// A daily monitor on the default runner `alpha`.
+fn watch_tree() -> G0 {
+    let g = G0::scheduled("", &[]);
+    g.job(
+        "watch",
+        "## Kind: monitor\n## Schedule: daily\n\nWatch the thing.\n",
+    );
+    g.fx.respond(1, 0, None, AUTH_FAIL.2);
+    g
+}
+
+const SKIP: &str = "ai-scheduled: job 'watch': skipped, runner 'alpha' is in auth cooldown — retries once it lapses\n";
+
+/// The per-runner cooldown marker is shared: one engine's auth failure
+/// pauses that runner for the other. Each marker is touched with the wall
+/// clock and bash's `find -mmin` reads the wall clock, so the Rust sweeps
+/// here read the G0 clock (the wall clock), not the `date` shim's instant.
+#[test]
+fn interop_cooldown_markers_shared() {
+    bashref_test!();
+    let _s = support::sched::serial();
+
+    // bash meets an auth failure; Rust, inside the window, skips.
+    let g = watch_tree();
+    let marker = g.ctx.tree.cooldown_path("alpha").unwrap();
+    let b = bash_at(&g, "ai-scheduled", &[], FIXED_EPOCH);
+    assert_eq!(b.status, 0, "{}\n{}", b.stdout, b.stderr);
+    assert!(
+        b.stdout.contains("auth failure on runner 'alpha'"),
+        "{}",
+        b.stdout
+    );
+    assert!(marker.is_file());
+    assert_eq!(g.fx.calls().len(), 1);
+    assert_eq!(g.jobs_once(), JobsOutcome::Swept);
+    assert_eq!(g.job_outputs.borrow()[0], (SKIP.to_owned(), String::new()));
+    assert_eq!(g.fx.calls().len(), 1);
+    assert!(!g.path("scheduled/.state/watch.run").exists());
+
+    // Rust meets an auth failure; bash, inside the window, skips.
+    let g = watch_tree();
+    let marker = g.ctx.tree.cooldown_path("alpha").unwrap();
+    assert_eq!(g.jobs_once(), JobsOutcome::Swept);
+    assert!(marker.is_file());
+    assert_eq!(g.fx.calls().len(), 1);
+    let b = bash_at(&g, "ai-scheduled", &[], FIXED_EPOCH);
+    assert_eq!(b.status, 0, "{}\n{}", b.stdout, b.stderr);
+    assert_eq!(b.stdout, SKIP);
+    assert_eq!(g.fx.calls().len(), 1);
+    assert!(!g.path("scheduled/.state/watch.run").exists());
 }
 
 /// A template task Rust rendered is promoted by the human and claimed and
