@@ -343,6 +343,88 @@ fn run_graph_and_stamp_match_bash() {
     assert!(s.stdout.contains("Criteria lint: 2 task(s) carry"));
 }
 
+/// Beta stamps, `fake` decomposes: the stamp runner's.
+const BETA_BRIEF: &str = "## Project\ndemo\n## Runner\nBeta\n## Tasks\nWrite a report.\n";
+
+/// The cooldown touched or cleared is the decomposing runner's, never the
+/// stamp runner's; the model chain's `default_model` link; a working
+/// directory at the call site.
+#[test]
+fn run_runner_and_call_match_bash() {
+    bashref_test!();
+
+    // Auth on the first call: `fake`'s marker, not `beta`'s.
+    let c = Case {
+        brief: BETA_BRIEF,
+        providers: &["beta"],
+        ..case(vec![(0, Some("STUB-AUTH-FAIL"), String::new())])
+    };
+    let (s, o) = compare("auth_first_call_beta_stamp", &c);
+    assert_eq!(o, DecomposeOutcome::AuthDeferred);
+    assert!(s.tree.contains_key(".auth-cooldown-fake"));
+    assert!(!s.tree.contains_key(".auth-cooldown-beta"));
+
+    // Auth on the repair call: the same.
+    let c = Case {
+        brief: BETA_BRIEF,
+        providers: &["beta"],
+        ..case(vec![
+            ok(draft(BAD)),
+            (0, Some("STUB-AUTH-FAIL"), draft("- Report exists")),
+        ])
+    };
+    let (s, o) = compare("repair_auth_beta_stamp", &c);
+    assert_eq!(o, failed(BriefFailure::CriteriaRejected));
+    assert!(s.tree.contains_key(".auth-cooldown-fake"));
+    assert!(!s.tree.contains_key(".auth-cooldown-beta"));
+
+    // A call that is not an auth failure clears `fake`'s marker only.
+    let c = Case {
+        brief: BETA_BRIEF,
+        providers: &["beta"],
+        prepare: |fx| {
+            std::fs::write(fx.tasks().join(".auth-cooldown-fake"), "").unwrap();
+            std::fs::write(fx.tasks().join(".auth-cooldown-beta"), "").unwrap();
+        },
+        ..case(vec![ok(draft("- `test -f report.md` succeeds"))])
+    };
+    let (s, o) = compare("clear_keeps_stamp_cooldown", &c);
+    assert_eq!(o, published(1, 0, false));
+    assert!(!s.tree.contains_key(".auth-cooldown-fake"));
+    assert!(s.tree.contains_key(".auth-cooldown-beta"));
+    assert!(s.tree[&format!("backlog-for-review/{NAME}")].contains("## Runner\nbeta\n"));
+
+    // `default_model` (no `## Model`) reaches both calls through the alias.
+    let c = Case {
+        config: "default_runner=fake\nbrief_timeout_min=1\ndefault_model=big\n",
+        ..case(vec![ok(draft(BAD)), ok(draft(BAD))])
+    };
+    let (s, _) = compare("default_model_alias", &c);
+    assert_eq!(s.calls.len(), 2);
+    assert_eq!(s.calls[0].args[0], "stub-large");
+    assert_eq!(s.calls[1].args[0], "stub-large");
+
+    // A project with an existing working directory: both calls run there.
+    let c = Case {
+        prepare: |fx| {
+            let projects = fx.tasks().join("projects");
+            std::fs::create_dir_all(&projects).unwrap();
+            std::fs::create_dir_all(fx.root().join("wd")).unwrap();
+            let body = format!(
+                "# demo\n\n## Working Directory\n{}/wd\n",
+                fx.root().display()
+            );
+            std::fs::write(projects.join("demo.md"), body).unwrap();
+        },
+        ..case(vec![ok(draft(BAD)), ok(draft(BAD))])
+    };
+    let (s, _) = compare("project_workdir", &c);
+    assert_eq!(s.calls.len(), 2);
+    assert_eq!(s.calls[0].args[1], "<TREE>/wd");
+    assert_eq!(s.calls[1].args[1], "<TREE>/wd");
+    assert!(s.calls[1].prompt.contains("PROJECT CONTEXT"));
+}
+
 #[test]
 fn crlf_draft_matches_bash() {
     bashref_test!();
@@ -533,6 +615,16 @@ fn run_aborts_match_bash() {
     let s = compare_abort("extraction_write", &c, "Is a directory", 2);
     assert!(s.tree.contains_key("run/example.md"));
 
+    // The archive `mv` onto itself: a direct `--run` on
+    // `briefs/done/example.md`. The tasks stay published.
+    let c = Case {
+        brief_at: "briefs/done/example.md",
+        ..case(vec![ok(good())])
+    };
+    let s = compare_abort("archive_same_file", &c, "are the same file", 1);
+    assert!(s.tree.contains_key("briefs/done/example.md"));
+    assert!(s.tree.contains_key(&format!("backlog-for-review/{NAME}")));
+
     // The final `rm -f` of the `.raw`: a directory there. The brief is
     // already archived.
     let c = Case {
@@ -595,6 +687,73 @@ fn graph_fatal_matches_bash_state() {
     assert!(rust.notifications.is_empty());
 }
 
+/// Gives `paths` back mode 0755 when dropped, so the fixture can be read
+/// and removed after a mode test.
+struct Restore(Vec<std::path::PathBuf>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for p in &self.0 {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
+fn chmod(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// `restore_brief`'s `mv` refused: `briefs/` not writable on a failing run
+/// (empty answer). The `.raw` is written, the brief stays in `run/`, no
+/// notification. Non-root only; `scripts/test-linux` runs it as nobody.
+#[test]
+fn restore_not_writable_aborts() {
+    bashref_test!();
+    if is_root() {
+        eprintln!("skipped: running as root, the directory is writable");
+        return;
+    }
+    let c = Case {
+        prepare: |fx| {
+            let briefs = fx.tasks().join("briefs");
+            std::fs::create_dir_all(briefs.join("done")).unwrap();
+            chmod(&briefs, 0o555);
+        },
+        ..case(vec![ok(String::new())])
+    };
+    let restore = |fx: &support::launcher::Fixture| Restore(vec![fx.tasks().join("briefs")]);
+    let (rust, _) =
+        compare_abort_with("restore_not_writable", &c, "Permission denied", 1, &restore);
+    assert!(rust.tree.contains_key("run/example.md"));
+    assert!(rust.tree.keys().any(|k| k.ends_with(".raw")));
+    assert!(!rust.stdout.contains("Brief restored"));
+}
+
+/// An unreadable brief: `[ -f ]` passes, the stamp runner falls back to the
+/// default, then `PROJECT=$(project_from_task …)` fails (awk, status 2)
+/// after the `mkdir -p`. No call. Non-root only; `scripts/test-linux` runs
+/// it as nobody.
+#[test]
+fn unreadable_brief_aborts() {
+    bashref_test!();
+    if is_root() {
+        eprintln!("skipped: running as root, the file is readable");
+        return;
+    }
+    let c = Case {
+        prepare: |fx| chmod(&fx.tasks().join("run/example.md"), 0o000),
+        ..case(vec![ok(draft("- `test -f report.md` succeeds"))])
+    };
+    let restore =
+        |fx: &support::launcher::Fixture| Restore(vec![fx.tasks().join("run/example.md")]);
+    let (rust, _) = compare_abort_with("unreadable_brief", &c, "Permission denied", 2, &restore);
+    assert!(rust.calls.is_empty());
+    assert_eq!(rust.tree["run/example.md"], "<unreadable>");
+    assert!(rust.dirs.iter().any(|d| d == "backlog-for-review"));
+}
+
 fn is_root() -> bool {
     rustix::process::geteuid().is_root()
 }
@@ -609,15 +768,6 @@ fn archive_not_writable_aborts() {
     if is_root() {
         eprintln!("skipped: running as root, the directory is writable");
         return;
-    }
-    struct Restore(Vec<std::path::PathBuf>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            for p in &self.0 {
-                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755));
-            }
-        }
     }
     let c = Case {
         prepare: |fx| {

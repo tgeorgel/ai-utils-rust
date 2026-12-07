@@ -175,16 +175,31 @@ fn dirs(fx: &Fixture) -> Vec<String> {
     out
 }
 
+/// Every file under `tasks/`, masked: like `Fixture::snapshot`, but a file
+/// the test made unreadable reads as `<unreadable>` instead of panicking.
 fn tree(fx: &Fixture) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for (k, v) in fx.snapshot() {
-        let key = super::mask(&k, fx.root());
-        let value = mask_cycle(&String::from_utf8_lossy(&v));
-        assert!(
-            out.insert(key.clone(), value).is_none(),
-            "key collision {key}"
-        );
+    fn walk(fx: &Fixture, dir: &Path, out: &mut BTreeMap<String, String>) {
+        for e in std::fs::read_dir(dir).expect("read dir").flatten() {
+            let p = e.path();
+            let kind = e.file_type().expect("file type");
+            if kind.is_dir() {
+                walk(fx, &p, out);
+            } else if kind.is_file() {
+                let rel = p.strip_prefix(fx.tasks()).unwrap().to_string_lossy();
+                let key = super::mask(&rel, fx.root());
+                let value = match std::fs::read(&p) {
+                    Ok(b) => mask_cycle(&super::mask(&String::from_utf8_lossy(&b), fx.root())),
+                    Err(_) => "<unreadable>".to_owned(),
+                };
+                assert!(
+                    out.insert(key.clone(), value).is_none(),
+                    "key collision {key}"
+                );
+            }
+        }
     }
+    let mut out = BTreeMap::new();
+    walk(fx, fx.tasks(), &mut out);
     out
 }
 
