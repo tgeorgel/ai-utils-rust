@@ -159,21 +159,28 @@ pub fn replace_bytes(b: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 }
 
 fn mask(px: &Px, b: &[u8]) -> Bytes {
-    Bytes(replace_bytes(
-        b,
-        px.fx.root().as_os_str().as_bytes(),
-        b"<TREE>",
-    ))
+    mask_root(px.fx.root(), b)
+}
+
+/// `b` with every occurrence of the fixture root as `<TREE>`.
+pub fn mask_root(root: &Path, b: &[u8]) -> Bytes {
+    Bytes(replace_bytes(b, root.as_os_str().as_bytes(), b"<TREE>"))
 }
 
 fn calls(px: &Px) -> Vec<Call> {
-    let dir = px.fx.root().join("script/calls");
-    px.fx
-        .calls()
+    calls_of(&px.fx)
+}
+
+/// Every call the `stub` provider recorded in `fx`, masked: the prompt
+/// (`<TREE>`), the working directory as `<WORKDIR>`, and its listing at
+/// call time (`WORKDIR_HOOK`).
+pub fn calls_of(fx: &Fixture) -> Vec<Call> {
+    let dir = fx.root().join("script/calls");
+    fx.calls()
         .into_iter()
         .enumerate()
         .map(|(i, c)| Call {
-            prompt: mask(px, &c.prompt),
+            prompt: mask_root(fx.root(), &c.prompt),
             args: c
                 .args
                 .iter()

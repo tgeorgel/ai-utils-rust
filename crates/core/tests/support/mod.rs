@@ -13,6 +13,7 @@ macro_rules! bashref_test {
 }
 
 pub mod agents;
+pub mod ask;
 pub mod bashref;
 pub mod brief;
 pub mod briefrun;
