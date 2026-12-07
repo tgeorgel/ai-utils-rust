@@ -26,7 +26,7 @@ run only with `AIU_BASHREF=1` (`scripts/test-linux` sets it).
 | `test_brief_criteria.py` | mixed | white-box: cuts `brief_criteria_issues` from `ai-brief`; black-box: `ai-brief --run` | 1b-4 (done; per-test owners below); the file itself runs against the shims in 1c |
 | `test_criteria_lint.sh` | white-box | cuts `lint_task_criteria` from `ai-brief` | 1b-4 (done; per-block owners below) |
 | `test_operator_routes.py` | black-box | `ai-scheduled --force`, operator routes | 1b-5 (done; per-test owners below); the file itself runs against the shims in 1c |
-| `test_agents_view.sh` | mixed | white-box: sources `lib.sh` for `schedule_period_sec`, `agent_memory_summary`; black-box: `dtask` AGENTS section | 1b-5 (`schedule_period_sec`: `job_diff::schedule_period_matches_bash`), 1c (`agent_memory_summary` and the `dtask` output, with `ai status`) |
+| `test_agents_view.sh` | mixed | white-box: sources `lib.sh` for `schedule_period_sec`, `agent_memory_summary`; black-box: `dtask` AGENTS section | `schedule_period_sec`: done in 1a (`job_diff::schedule_period_matches_bash`); 1c (`agent_memory_summary` and the `dtask` output, with `ai status`) |
 | `test_review_views.sh` | black-box | `dtask` rows and SUGGESTIONS | 1c (`ai status`) |
 | `test_ask.sh` | black-box | `ai-ask` | 1b-6 |
 | `test_history.sh` | mixed | black-box: `ai-history`; one white-box case sources `lib.sh` and cuts `_canon` from `ai-history` to compare it with `canonical_project` | 1b-6 |
