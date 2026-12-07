@@ -78,7 +78,7 @@ ai-scheduled: job 'rep': rendered → backlog-for-review (human review gate): <T
         )
     );
     assert_eq!(side.stderr, "");
-    assert_eq!(side.calls, 0);
+    assert!(side.calls.is_empty());
     let stamp = format!("{}\n", support::launcher::FIXED_EPOCH);
     assert_eq!(read(&fx, "scheduled/.state/rep.run"), stamp);
     assert_eq!(read(&fx, "scheduled/.state/plain.run"), stamp);

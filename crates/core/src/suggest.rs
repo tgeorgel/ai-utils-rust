@@ -68,7 +68,7 @@ pub fn write_stub(
     log_prefix: &str,
     out: &mut dyn Write,
 ) -> bool {
-    let slug = keep(&basename(&field(stub, "slug")), |c| c == '-');
+    let slug = stub_slug(stub);
     if slug.is_empty() {
         let _ = writeln!(
             out,
@@ -113,6 +113,13 @@ pub fn write_stub(
     let _ = std::fs::write(dir.join(format!("{slug}.md")), format!("{body}\n"));
     let _ = writeln!(out, "{log_prefix}job '{origin}': wrote suggestion → {slug}");
     true
+}
+
+/// A stub's file name: its `slug:` value (`awk -F': *'`), reduced to its
+/// last path component and to `[A-Za-z0-9-]`
+/// (`basename … | tr -cd '[:alnum:]-'`). Empty means no usable slug.
+pub(crate) fn stub_slug(stub: &str) -> String {
+    keep(&basename(&field(stub, "slug")), |c| c == '-')
 }
 
 /// `generate_suggestions`: asks the executor for follow-up stubs and writes

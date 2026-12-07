@@ -26,19 +26,7 @@ use std::path::{Path, PathBuf};
 use support::bashref::{ai_scheduled_source, cut_functions};
 use support::launcher::Fixture;
 use support::run::LogNotifier;
-use support::sched::{MAILER, fixed_now};
-
-/// Tests here write executables and then spawn them in-process, where
-/// `send_operator_message` has no ETXTBSY retry: a fork by another test
-/// thread while a script is still open for writing would fail the spawn.
-/// They run one at a time.
-static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SPAWNS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+use support::sched::{MAILER, fixed_now, serial};
 
 const FUNCTIONS: [&str; 6] = [
     "log",

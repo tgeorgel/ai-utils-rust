@@ -52,7 +52,7 @@ pub fn fixture(extra: &str) -> (Fixture, String) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    fx.script_provider(RUNNER);
+    script_provider(&fx, RUNNER);
     let cfg = fx.config(&format!("{BASE}{extra}"));
     (fx, cfg)
 }
@@ -78,6 +78,8 @@ pub struct Inv {
     pub job: Option<&'static str>,
     pub force: bool,
     pub dry_run: bool,
+    /// `--show-prompt` (with `--dry-run`).
+    pub show_prompt: bool,
 }
 
 impl Inv {
@@ -90,6 +92,15 @@ impl Inv {
     pub fn dry_run() -> Inv {
         Inv {
             dry_run: true,
+            ..Inv::default()
+        }
+    }
+
+    /// `--dry-run --show-prompt`.
+    pub fn show_prompt() -> Inv {
+        Inv {
+            dry_run: true,
+            show_prompt: true,
             ..Inv::default()
         }
     }
@@ -108,6 +119,9 @@ impl Inv {
         if self.dry_run {
             v.push("--dry-run".into());
         }
+        if self.show_prompt {
+            v.push("--show-prompt".into());
+        }
         v
     }
 
@@ -117,7 +131,7 @@ impl Inv {
             job_filter: self.job,
             force: self.force,
             dry_run: self.dry_run,
-            show_prompt: false,
+            show_prompt: self.show_prompt,
         }
     }
 }
@@ -129,16 +143,71 @@ pub struct Side {
     pub stderr: String,
     pub status: i32,
     pub notifications: Vec<String>,
-    /// `ai_run` calls made.
-    pub calls: usize,
-    /// Mails sent: arguments and body.
-    pub mails: Vec<(String, String)>,
+    /// `ai_run` calls made, in order.
+    pub calls: Vec<Call>,
+    /// Mails sent: arguments and body, as bytes (a subject cut at 200
+    /// bytes can split a character).
+    pub mails: Vec<(Vec<u8>, Vec<u8>)>,
     /// Every file under `tasks/`: relative path to (lossy) content.
     pub tree: BTreeMap<String, String>,
     /// Every directory under `tasks/`, relative.
     pub dirs: Vec<String>,
     /// Every file under `<brain_root>/personal/journal/`.
     pub journal: BTreeMap<String, String>,
+}
+
+/// One `ai_run` call as `script.sh` recorded it, masked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub prompt: String,
+    /// Model, workdir, timeout.
+    pub args: Vec<String>,
+    /// The provider that made it.
+    pub runner: String,
+    /// `PATH` as the call saw it (`calls/N.path`, written by the
+    /// `stub_hook` this fixture appends to each script provider).
+    pub path: String,
+}
+
+/// Appended to each script provider: records the call's `PATH`.
+pub const PATH_HOOK: &str =
+    "\nstub_hook() { printf '%s\\n' \"$PATH\" > \"$stub_dir/calls/$n.path\"; }\n";
+
+/// Installs `providers/<runner>.sh` as `script.sh` plus [`PATH_HOOK`].
+pub fn script_provider(fx: &Fixture, runner: &str) {
+    fx.script_provider(runner);
+    let p = fx.root().join(format!("app/providers/{runner}.sh"));
+    let mut f = std::fs::OpenOptions::new().append(true).open(p).unwrap();
+    std::io::Write::write_all(&mut f, PATH_HOOK.as_bytes()).unwrap();
+}
+
+fn calls(fx: &Fixture) -> Vec<Call> {
+    let dir = fx.root().join("script/calls");
+    let m = |s: &str| super::mask(s, fx.root());
+    fx.calls()
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| Call {
+            prompt: m(&String::from_utf8_lossy(&c.prompt)),
+            args: c.args.iter().map(|a| m(a)).collect(),
+            runner: c.runner,
+            path: m(
+                &std::fs::read_to_string(dir.join(format!("{}.path", i + 1))).unwrap_or_default(),
+            ),
+        })
+        .collect()
+}
+
+/// Tests that write executables and then spawn them in-process (the mail
+/// command has no ETXTBSY retry: a fork by another test thread while a
+/// script is still open for writing would fail the spawn) take this lock
+/// for their whole body, so they run one at a time.
+static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SPAWNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A relative path as a key: the text when it is UTF-8, else its bytes
@@ -186,7 +255,7 @@ fn walk(fx: &Fixture, base: &Path) -> (BTreeMap<String, String>, Vec<String>) {
     (files, dirs)
 }
 
-fn mails(fx: &Fixture) -> Vec<(String, String)> {
+pub fn mails(fx: &Fixture) -> Vec<(Vec<u8>, Vec<u8>)> {
     let dir = fx.root().join("mail");
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
@@ -196,7 +265,7 @@ fn mails(fx: &Fixture) -> Vec<(String, String)> {
     names
         .iter()
         .map(|d| {
-            let r = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+            let r = |f: &str| std::fs::read(d.join(f)).unwrap_or_default();
             (r("args"), r("body"))
         })
         .collect()
@@ -211,7 +280,7 @@ fn side(fx: &Fixture, stdout: &[u8], stderr: &[u8], status: i32, notes: Vec<Stri
         stderr: m(stderr),
         status,
         notifications: notes.iter().map(|n| m(n.as_bytes())).collect(),
-        calls: fx.calls().len(),
+        calls: calls(fx),
         mails: mails(fx),
         tree,
         dirs,
@@ -249,17 +318,27 @@ pub fn fixed_now() -> DateTime<FixedOffset> {
 /// `jobs_run` on the same arguments, at the fixed instant.
 pub fn rust_side(fx: &Fixture, cfg: &str, inv: &Inv) -> (Side, JobsOutcome) {
     let ctx = super::eval::ctx(fx, cfg);
+    let path = inherited_path(fx);
     let notifier = LogNotifier::default();
     let deps = JobsDeps {
         notifier: &notifier,
         now: &fixed_now,
-        path: Some(std::ffi::OsStr::new("/usr/bin:/bin")),
+        path: Some(path.as_os_str()),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let outcome = jobs_run(&ctx, &inv.args(), &deps, &mut out, &mut err);
     let notes = notifier.0.take();
     let s = side(fx, &out, &err, i32::from(exit_code(&outcome)), notes);
     (s, outcome)
+}
+
+/// The `PATH` the bash side inherits (`Fixture::command`): the fixture's
+/// `bin/`, then the test process's.
+pub fn inherited_path(fx: &Fixture) -> std::ffi::OsString {
+    let mut p = std::ffi::OsString::from(fx.root().join("bin").as_os_str());
+    p.push(":");
+    p.push(std::env::var_os("PATH").unwrap_or_default());
+    p
 }
 
 pub fn assert_inbox_absent(side: &Side) {

@@ -15,19 +15,7 @@ use pretty_assertions::assert_eq;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use support::run::LogNotifier;
-use support::sched::{fixed_now, fixture};
-
-/// Tests here write executables and then spawn them in-process, where
-/// `send_operator_message` has no ETXTBSY retry: a fork by another test
-/// thread while a script is still open for writing would fail the spawn.
-/// They run one at a time.
-static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SPAWNS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+use support::sched::{fixed_now, fixture, serial};
 
 #[test]
 fn split_blocks_whole_line_marker() {

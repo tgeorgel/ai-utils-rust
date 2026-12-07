@@ -42,7 +42,7 @@ fn compare(
             let bash = bash_side(&bx, inv);
             let (rust, outcome) = rust_side(&rx, &cfg, inv);
             assert_eq!(rust, bash, "{name} #{i} {inv:?}");
-            assert_eq!(rust.calls, 0, "{name}");
+            assert!(rust.calls.is_empty(), "{name}");
             assert!(rust.mails.is_empty(), "{name}");
             assert!(rust.journal.is_empty(), "{name}");
             // `## Automation: auto` is the one route into the queue.

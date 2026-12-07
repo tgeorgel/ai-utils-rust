@@ -17,8 +17,8 @@ use crate::ctx::Ctx;
 use crate::job::Permission;
 use crate::run::io_text;
 use crate::scheduled::agent::Route;
-use crate::scheduled::{JobsDeps, Settings, log};
-use std::ffi::{OsStr, OsString};
+use crate::scheduled::{JobsDeps, Settings, call_path, log};
+use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -165,7 +165,10 @@ pub fn send_operator_message(
         return false;
     };
     if let Some(mut stdin) = child.stdin.take() {
-        // A mailer that does not read its input is judged by its status.
+        // Judged by the exit status only. bash's `printf | mailer` under
+        // pipefail also fails when the mailer exits 0 without reading a
+        // large body (printf dies of SIGPIPE, 141): a recorded departure,
+        // pathological since a real mailer reads its input.
         let _ = stdin.write_all(body).and_then(|()| stdin.write_all(b"\n"));
     }
     child.wait().is_ok_and(|s| s.success())
@@ -213,16 +216,6 @@ pub fn brief_name(slug: &str) -> String {
     let s = s.strip_suffix(".md").unwrap_or(s);
     let s = s.strip_suffix("-brief").unwrap_or(s);
     s.to_owned()
-}
-
-/// `PATH` for the mail command: bash's `export PATH="$HOME/.local/bin:$PATH"`.
-fn mail_path(ctx: &Ctx, path: Option<&OsStr>) -> OsString {
-    let mut p = OsString::from(ctx.home.join(".local/bin").as_os_str());
-    p.push(":");
-    if let Some(rest) = path {
-        p.push(rest);
-    }
-    p
 }
 
 /// `ai-scheduled: <path>: <error>` on `err`, where bash prints the failing
@@ -322,7 +315,7 @@ pub fn deliver_operator_routes(
         Vec::new()
     };
 
-    let path = mail_path(ctx, deps.path);
+    let path = call_path(ctx, deps.path);
     let mut sent = 0u64;
     for (i, b) in messages.iter().enumerate() {
         let n = i as u64 + 1;

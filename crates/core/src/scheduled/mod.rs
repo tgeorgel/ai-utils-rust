@@ -12,6 +12,7 @@
 //! prints its own one-line error where bash prints the tool's.
 
 pub mod agent;
+pub mod monitor;
 pub mod routes;
 pub mod template;
 
@@ -150,10 +151,11 @@ pub fn exit_code(o: &JobsOutcome) -> u8 {
     }
 }
 
-/// A job's `## Kind`. Monitor and planner arrive with their own tasks.
+/// A job's `## Kind`. The planner arrives with its own task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Template,
+    Monitor,
 }
 
 impl Kind {
@@ -161,6 +163,7 @@ impl Kind {
     pub fn parse(s: &str) -> Option<Kind> {
         match s {
             "template" => Some(Kind::Template),
+            "monitor" => Some(Kind::Monitor),
             _ => None,
         }
     }
@@ -186,6 +189,19 @@ pub struct ResolvedJob {
 /// `log`: `ai-scheduled: <msg>` on stdout.
 pub(crate) fn log(out: &mut dyn Write, msg: &str) {
     let _ = writeln!(out, "ai-scheduled: {msg}");
+}
+
+/// `PATH` for the agent call and the mail command: bash's
+/// `export PATH="$HOME/.local/bin:$PATH"`. With no inherited `PATH` there
+/// is no trailing `:`, whose empty entry would search the current
+/// directory.
+pub(crate) fn call_path(ctx: &Ctx, path: Option<&OsStr>) -> OsString {
+    let mut p = OsString::from(ctx.home.join(".local/bin").as_os_str());
+    if let Some(rest) = path.filter(|r| !r.is_empty()) {
+        p.push(":");
+        p.push(rest);
+    }
+    p
 }
 
 /// `ai-scheduled: <path>: <error>` on `err`: bash's `set -e` stops here.
@@ -329,6 +345,7 @@ pub fn jobs_run(
     let runner_flag = args.runner_flag.filter(|f| !f.is_empty());
     let job_filter = args.job_filter.filter(|f| !f.is_empty());
     let default_runner = ctx.cfg.default_runner();
+    let settings = Settings::from_config(&ctx.cfg);
     let providers = providers_dir(ctx);
 
     for name in names.iter().filter(|n| n.as_bytes().ends_with(b".md")) {
@@ -439,6 +456,21 @@ pub fn jobs_run(
             Kind::Template => {
                 if let Err((p, e)) = template::dispatch(ctx, args, deps, &job, &file.content, out) {
                     return abort(err, &p, &e);
+                }
+            }
+            // bash runs it in `( … ) || log`: errexit is off inside, and
+            // only the subshell's status reaches the loop.
+            Kind::Monitor => {
+                if let monitor::DispatchStatus::Failed(n) =
+                    monitor::dispatch(ctx, &settings, &job, args, deps, out, err)
+                {
+                    log(
+                        out,
+                        &format!(
+                            "job '{}': monitor dispatch failed (exit {n}) — no state write",
+                            job.slug
+                        ),
+                    );
                 }
             }
         }
