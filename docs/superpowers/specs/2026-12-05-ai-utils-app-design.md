@@ -376,7 +376,8 @@ Center: one thread per brief
   run's events, the task file (rendered, editable), evaluator verdict per
   attempt, proposal diff.
 - Each tab can switch between **Chat view** and **Terminal view**. Terminal
-  view is a real PTY in the worktree (xterm.js over a websocket). Takeover
+  view is a real PTY in the worktree (xterm.js over a websocket), running
+  the user's login shell (`$SHELL -l`, not a hardcoded `bash`). Takeover
   can happen in either: in chat (resume the session message by message) or
   in terminal (the provider's own interactive CLI resumed on the same
   session).
