@@ -28,6 +28,18 @@ use support::launcher::Fixture;
 use support::run::LogNotifier;
 use support::sched::{MAILER, fixed_now};
 
+/// Tests here write executables and then spawn them in-process, where
+/// `send_operator_message` has no ETXTBSY retry: a fork by another test
+/// thread while a script is still open for writing would fail the spawn.
+/// They run one at a time.
+static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SPAWNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 const FUNCTIONS: [&str; 6] = [
     "log",
     "split_blocks",
@@ -364,7 +376,8 @@ fn readout(src: &str) -> String {
     lines[first..=last].join("\n") + "\n"
 }
 
-/// One side's result, masked.
+/// One side's result, masked. Stdout and the mails are compared as bytes
+/// (`escape_ascii`): a subject cut inside a character must stay cut.
 #[derive(Debug, PartialEq, Eq)]
 struct Side {
     stdout: String,
@@ -430,8 +443,7 @@ fn mails(side: &Path) -> Vec<(String, String)> {
     calls
         .iter()
         .map(|(_, d)| {
-            let r =
-                |f: &str| String::from_utf8_lossy(&std::fs::read(d.join(f)).unwrap()).into_owned();
+            let r = |f: &str| std::fs::read(d.join(f)).unwrap().escape_ascii().to_string();
             (r("args"), r("body"))
         })
         .collect()
@@ -451,7 +463,10 @@ fn collect(
     dirs.sort();
     assert!(!tasks.join("inbox").exists(), "inbox/ never exists");
     Side {
-        stdout: String::from_utf8_lossy(stdout).replace(&*side.to_string_lossy(), "<SIDE>"),
+        stdout: stdout
+            .escape_ascii()
+            .to_string()
+            .replace(&*side.to_string_lossy(), "<SIDE>"),
         stderr_empty,
         ok,
         outcome,
@@ -463,6 +478,7 @@ fn collect(
 }
 
 fn run_cases(cases: &[Case]) {
+    let _serial = serial();
     let fx = Fixture::new();
     let root = fx.root();
     let src = ai_scheduled_source();

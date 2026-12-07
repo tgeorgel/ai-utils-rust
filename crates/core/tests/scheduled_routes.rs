@@ -17,6 +17,18 @@ use std::os::unix::fs::PermissionsExt;
 use support::run::LogNotifier;
 use support::sched::{fixed_now, fixture};
 
+/// Tests here write executables and then spawn them in-process, where
+/// `send_operator_message` has no ETXTBSY retry: a fork by another test
+/// thread while a script is still open for writing would fail the spawn.
+/// They run one at a time.
+static SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SPAWNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 fn split_blocks_whole_line_marker() {
     let text = b" ===BRIEF===\nnot a block\n===END===\n===BRIEF=== x\nnor this\n===END===\n\
@@ -80,6 +92,7 @@ fn settings(cfg: &str, home: &std::path::Path, cmd: &str) -> Settings {
 
 #[test]
 fn send_failure_after_first_message() {
+    let _serial = serial();
     let (fx, cfg) = fixture("");
     let log = fx.root().join("mail");
     // Fails once the log holds a call; otherwise the recording mailer.
@@ -138,6 +151,7 @@ ai-scheduled: job 'watch': message FAILED to send — run treated as inconclusiv
 
 #[test]
 fn spawn_error_is_failed_send() {
+    let _serial = serial();
     let (fx, cfg) = fixture("");
     let missing = fx.root().join("no-such-mailer");
     let s = settings(&cfg, fx.root(), &missing.to_string_lossy());
@@ -153,6 +167,7 @@ fn spawn_error_is_failed_send() {
 
 #[test]
 fn bare_mail_cmd_found_on_given_path() {
+    let _serial = serial();
     let (fx, cfg) = fixture("");
     let bin = fx.root().join(".local/bin");
     std::fs::create_dir_all(&bin).unwrap();
