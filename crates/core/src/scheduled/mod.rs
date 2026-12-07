@@ -225,7 +225,7 @@ pub(super) fn report(err: &mut dyn Write, path: &Path, e: &io::Error) {
 
 /// `<dir>/<name>`, concatenated as bash does (a name may hold `/`, and an
 /// absolute one does not replace `dir`).
-pub(super) fn concat(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn concat(dir: &Path, name: impl AsRef<OsStr>) -> PathBuf {
     let mut p = OsString::from(dir.as_os_str());
     p.push("/");
     p.push(name);
@@ -403,19 +403,19 @@ pub(super) fn stamp(ctx: &Ctx, slug: &str, deps: &JobsDeps, err: &mut dyn Write)
         return DispatchStatus::Failed(1);
     }
     if let Err(e) = stamp_job_run(&ctx.tree, slug, (deps.now)()) {
-        report(err, &concat(&state, &format!("{slug}.run")), &e);
+        report(err, &concat(&state, format!("{slug}.run")), &e);
         return DispatchStatus::Failed(1);
     }
     DispatchStatus::Ok
 }
 
 /// awk `$1` of a one-line value.
-fn first_token(v: &str) -> &str {
+pub(crate) fn first_token(v: &str) -> &str {
     v.split([' ', '\t']).find(|s| !s.is_empty()).unwrap_or("")
 }
 
 /// bash `[[:space:]]` in the C locale.
-pub(super) fn is_space(b: u8) -> bool {
+pub(crate) fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 

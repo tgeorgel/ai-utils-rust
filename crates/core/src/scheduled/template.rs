@@ -77,7 +77,7 @@ fn render(job: &[u8], project: Option<&str>, runner: &str) -> Vec<u8> {
 fn target(ctx: &Ctx, project: Option<&str>) -> (PathBuf, &'static str) {
     let tree = &ctx.tree;
     if let Some(p) = project {
-        let file = concat(&tree.projects(), &format!("{p}.md"));
+        let file = concat(&tree.projects(), format!("{p}.md"));
         if file.is_file() && field_file(&file, "Automation").eq_ignore_ascii_case("auto") {
             return (
                 tree.inbox(),
@@ -109,12 +109,12 @@ pub(super) fn dispatch(
     let (dir, route) = target(ctx, job.project.as_deref());
     let now = (deps.now)();
     let today = now.format("%Y-%m-%d");
-    let mut file = concat(&dir, &format!("{today}_{}.md", job.slug));
+    let mut file = concat(&dir, format!("{today}_{}.md", job.slug));
     // An every:<N>h template dispatches more than once a day; a
     // minute-precise name keeps the earlier task.
     if file.exists() {
         let minute = (deps.now)().format("%H-%M");
-        file = concat(&dir, &format!("{today}_{}-{minute}.md", job.slug));
+        file = concat(&dir, format!("{today}_{}-{minute}.md", job.slug));
     }
     let slug = &job.slug;
     if args.dry_run {
@@ -141,5 +141,5 @@ pub(super) fn dispatch(
     let state = ctx.tree.sched_state();
     std::fs::create_dir_all(&state).map_err(|e| (state.clone(), e))?;
     stamp_job_run(&ctx.tree, slug, (deps.now)())
-        .map_err(|e| (concat(&state, &format!("{slug}.run")), e))
+        .map_err(|e| (concat(&state, format!("{slug}.run")), e))
 }

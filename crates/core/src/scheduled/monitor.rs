@@ -202,7 +202,7 @@ pub fn dispatch(
     }
 
     let state = ctx.tree.sched_state();
-    let snapfile = concat(&state, &format!("{slug}.snapshot.md"));
+    let snapfile = concat(&state, format!("{slug}.snapshot.md"));
     let prev = if snapfile.is_file() {
         cat(&snapfile, err)
     } else {

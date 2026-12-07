@@ -200,7 +200,7 @@ fn done_context(ctx: &Ctx, err: &mut dyn Write) -> String {
 fn project_context(ctx: &Ctx, project: Option<&str>, err: &mut dyn Write) -> String {
     let dir = ctx.tree.projects();
     let mut out = String::new();
-    match project.map(|p| (p, concat(&dir, &format!("{p}.md")))) {
+    match project.map(|p| (p, concat(&dir, format!("{p}.md")))) {
         Some((p, file)) if file.is_file() => {
             out.push_str(&format!("### {p}\n{}\n\n", cat(&file, err)));
         }
