@@ -1,7 +1,7 @@
 //! Runs the bash `ai-task` against a throwaway task tree, for parity tests.
 //!
 //! Modelled on `reference/ai-utils/tests/test_task_picker.py`: copies of
-//! `ai-task` and `lib.sh` in an app dir, a `config`, stub providers, and stub
+//! `ai-task`, `ai-eval`, `ai-brief`, `ai-briefs` and `lib.sh` in an app dir, a `config`, stub providers, and stub
 //! `tmux` and `notify-send` on `PATH`. No agent is ever executed.
 
 use std::collections::BTreeMap;
@@ -96,7 +96,7 @@ impl Fixture {
             fs::create_dir_all(root.join(sub)).expect("create fixture subdir");
         }
         let reference = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/ai-utils");
-        for name in ["ai-task", "ai-eval", "lib.sh"] {
+        for name in ["ai-task", "ai-eval", "ai-brief", "ai-briefs", "lib.sh"] {
             fs::copy(reference.join(name), root.join("app").join(name)).expect("copy reference");
         }
         write_executable(&root.join("bin/tmux"), TMUX_STUB);
