@@ -21,23 +21,22 @@
 //! `tests/scheduled_monitor.rs` derives them from the reference again
 //! and compares.
 
+pub use super::DispatchStatus;
 use super::agent::{
     agent_memory_block, append_agent_memory, operator_routes_spec, permission_block,
     routes_from_job,
 };
 use super::routes::deliver_operator_routes;
 use super::template::job_body;
-use super::{JobsArgs, JobsDeps, ResolvedJob, Settings, call_path, log};
+use super::{
+    Answer, JobsArgs, JobsDeps, ResolvedJob, Settings, agent_call, cat, concat, cooldown_active,
+    is_space, log, report, show_prompt, stamp,
+};
 use crate::ctx::Ctx;
-use crate::job::{Permission, stamp_job_run};
-use crate::picker::providers_dir;
-use crate::providers::{RunRequest, load_provider};
-use crate::run::{io_text, touch};
+use crate::job::Permission;
 use crate::suggest::{stub_slug, write_stub};
-use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// `prev` before a first run: no snapshot file yet.
 pub const NO_PREV: &str = r#"(none — this is the first run of this monitor)"#;
@@ -118,71 +117,6 @@ If signal is no: output the snapshot and signal blocks ONLY. No report, no sugge
 /// `snap_note` when a snapshot came back.
 pub const SNAP_REFRESHED: &str = r#"snapshot refreshed"#;
 
-/// What the monitor's subshell exits with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DispatchStatus {
-    Ok,
-    /// A non-zero status: the loop logs `monitor dispatch failed (exit N)
-    /// — no state write`.
-    Failed(i32),
-}
-
-/// `ai-scheduled: <path>: <error>` on `err`, where bash prints the failing
-/// tool's message and carries on.
-fn report(err: &mut dyn Write, path: &Path, e: &std::io::Error) {
-    let _ = writeln!(err, "ai-scheduled: {}: {}", path.display(), io_text(e));
-}
-
-/// `<dir>/<name>`, concatenated as bash does.
-fn concat(dir: &Path, name: &str) -> PathBuf {
-    let mut p = OsString::from(dir.as_os_str());
-    p.push("/");
-    p.push(name);
-    PathBuf::from(p)
-}
-
-/// bash `[[:space:]]` in the C locale.
-fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
-
-/// `cooldown_active <runner>` (l.188): the marker is a regular file
-/// modified less than `auth_cooldown_min` minutes before `now` (a marker
-/// dated in the future is active). `now` is the injected clock
-/// (`deps.now`): bash's `find -mmin -N` reads the wall clock, which is what
-/// `deps.now` is in production. A window that is not a
-/// plain number makes `find` fail, so nothing is active; this is why
-/// `picker::runner_available`, which falls back to 30, is not reused.
-fn cooldown_active(ctx: &Ctx, runner: &str, now: SystemTime) -> bool {
-    let Some(marker) = ctx.tree.cooldown_path(runner) else {
-        return false;
-    };
-    let Ok(md) = std::fs::metadata(&marker) else {
-        return false;
-    };
-    if !md.is_file() {
-        return false;
-    }
-    let raw = ctx
-        .cfg
-        .get("auth_cooldown_min")
-        .filter(|v| !v.is_empty())
-        .unwrap_or("30");
-    if !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let Ok(min) = raw.parse::<u64>() else {
-        return false;
-    };
-    let Ok(mtime) = md.modified() else {
-        return false;
-    };
-    match now.duration_since(mtime) {
-        Ok(age) => age < Duration::from_secs(min.saturating_mul(60)),
-        Err(_) => true,
-    }
-}
-
 /// `printf '%s' "$text" | extract_block <start>` (lib.sh) inside `$(…)`:
 /// the lines after the first line equal to `start`, up to the first line
 /// starting `===END===` (or the end); a later `start` line inside the block
@@ -243,20 +177,6 @@ pub fn monitor_prompt(parts: [&str; 6]) -> String {
         }
     }
     out
-}
-
-/// `$(cat file)`: trailing newlines removed; a failed read prints a line
-/// and reads as empty.
-fn cat(path: &Path, err: &mut dyn Write) -> String {
-    match std::fs::read(path) {
-        Ok(b) => String::from_utf8_lossy(&b)
-            .trim_end_matches('\n')
-            .to_owned(),
-        Err(e) => {
-            report(err, path, &e);
-            String::new()
-        }
-    }
 }
 
 /// `dispatch_monitor` (l.541–729).
@@ -329,85 +249,15 @@ pub fn dispatch(
             ),
         );
         if args.show_prompt {
-            let _ = write!(
-                out,
-                "----- PROMPT (job {slug}) -----\n{prompt}\n----- END PROMPT (job {slug}) -----\n"
-            );
+            show_prompt(out, slug, &prompt);
         }
         return DispatchStatus::Ok;
     }
 
-    let provider = match load_provider(runner, Some(&providers_dir(ctx)), &ctx.cfg) {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = writeln!(err, "{e}");
-            return DispatchStatus::Failed(1);
-        }
+    let (rc, text) = match agent_call(ctx, settings, job, prompt, deps, "Monitor", out, err) {
+        Answer::Done(status) => return status,
+        Answer::Text { rc, text } => (rc, text),
     };
-    let model = provider.model_alias(&job.model_raw);
-    let (json, errf) = match (
-        tempfile::NamedTempFile::new(),
-        tempfile::NamedTempFile::new(),
-    ) {
-        (Ok(j), Ok(e)) => (j, e),
-        (Err(e), _) | (_, Err(e)) => {
-            // bash goes on with an empty path, and the call answers nothing.
-            let _ = writeln!(err, "ai-scheduled: mktemp: {}", io_text(&e));
-            log(
-                out,
-                &format!(
-                    "job '{slug}': monitor returned nothing (exit 1) — inconclusive, deferred (no state write)"
-                ),
-            );
-            return DispatchStatus::Ok;
-        }
-    };
-    // stdout and stderr to two separate files, never merged.
-    let req = RunRequest {
-        prompt,
-        model,
-        workdir: None,
-        timeout: Duration::from_secs(settings.timeout_min.saturating_mul(60)),
-        json_out: json.path().to_path_buf(),
-        err_out: errf.path().to_path_buf(),
-        env: vec![(
-            "PATH".to_owned(),
-            call_path(ctx, deps.path).to_string_lossy().into_owned(),
-        )],
-    };
-    let rc = match provider.run(&req) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = writeln!(err, "ai-scheduled: {}: {}", provider.name(), io_text(&e));
-            127
-        }
-    };
-
-    // An auth failure means no work happened: pause only this runner, and
-    // never clear its marker after a good call either.
-    if provider.is_auth_failure(json.path()) || provider.is_auth_failure(errf.path()) {
-        if let Some(marker) = ctx.tree.cooldown_path(runner)
-            && let Err(e) = touch(&marker)
-        {
-            report(err, &marker, &e);
-        }
-        drop((json, errf));
-        log(
-            out,
-            &format!(
-                "job '{slug}': auth failure on runner '{runner}' — deferred, no state write, that runner paused"
-            ),
-        );
-        deps.notifier.critical(
-            &format!("ai-scheduled [{runner}]: Auth Failure"),
-            &format!("Monitor '{slug}' deferred: re-authenticate this runner."),
-        );
-        return DispatchStatus::Ok;
-    }
-
-    // `text=$(ai_json_text "$json")`: trailing newlines already stripped.
-    let text = provider.json_text(json.path());
-    drop((json, errf));
 
     if rc == 124 || text.is_empty() {
         let why = if rc == 124 {
@@ -535,13 +385,5 @@ pub fn dispatch(
     }
 
     // `stamp_job_run`: its status is the subshell's.
-    if let Err(e) = std::fs::create_dir_all(&state) {
-        report(err, &state, &e);
-        return DispatchStatus::Failed(1);
-    }
-    if let Err(e) = stamp_job_run(&ctx.tree, slug, (deps.now)()) {
-        report(err, &concat(&state, &format!("{slug}.run")), &e);
-        return DispatchStatus::Failed(1);
-    }
-    DispatchStatus::Ok
+    stamp(ctx, slug, deps, err)
 }

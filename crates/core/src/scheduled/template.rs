@@ -8,19 +8,12 @@
 //! writes there (Global Constraints, "The review gate"). It runs with bash
 //! `set -e` live: a failed mkdir, render or stamp ends the sweep.
 
-use super::{JobsArgs, JobsDeps, ResolvedJob, log};
+use super::{JobsArgs, JobsDeps, ResolvedJob, concat, is_space, log};
 use crate::ctx::Ctx;
 use crate::job::stamp_job_run;
 use crate::taskfile::field_file;
-use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-
-/// A line of bash `[[:space:]]` (C locale): space, `\t`, `\n`, `\v`, `\f`,
-/// `\r`.
-fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
+use std::path::PathBuf;
 
 /// The awk header test:
 /// `^##[[:space:]]+(Kind|Schedule|Project|Model|Runner|Agent|Permission|Routes)([:[:space:]]|$)`.
@@ -78,14 +71,6 @@ fn render(job: &[u8], project: Option<&str>, runner: &str) -> Vec<u8> {
     out.extend_from_slice(format!("## Runner\n{runner}\n\n").as_bytes());
     out.extend_from_slice(&job_body(job));
     out
-}
-
-/// `<dir>/<name>`, concatenated as bash does (a name may hold `/`).
-fn concat(dir: &Path, name: &str) -> PathBuf {
-    let mut p = OsString::from(dir.as_os_str());
-    p.push("/");
-    p.push(name);
-    PathBuf::from(p)
 }
 
 /// Where the task goes, and the route named in the log line.

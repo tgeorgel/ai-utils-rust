@@ -15,9 +15,8 @@
 
 use crate::ctx::Ctx;
 use crate::job::Permission;
-use crate::run::io_text;
 use crate::scheduled::agent::Route;
-use crate::scheduled::{JobsDeps, Settings, call_path, log};
+use crate::scheduled::{JobsDeps, Settings, call_path, is_space, log, report};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -123,11 +122,6 @@ pub fn block_body(block: &[u8]) -> Vec<u8> {
     body
 }
 
-/// bash `[[:space:]]` in the C locale.
-fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
-
 /// `[ -z "${body//[[:space:]]/}" ]`.
 fn blank(b: &[u8]) -> bool {
     b.iter().all(|&c| is_space(c))
@@ -216,12 +210,6 @@ pub fn brief_name(slug: &str) -> String {
     let s = s.strip_suffix(".md").unwrap_or(s);
     let s = s.strip_suffix("-brief").unwrap_or(s);
     s.to_owned()
-}
-
-/// `ai-scheduled: <path>: <error>` on `err`, where bash prints the failing
-/// tool's message and carries on.
-fn report(err: &mut dyn Write, path: &Path, e: &std::io::Error) {
-    let _ = writeln!(err, "ai-scheduled: {}: {}", path.display(), io_text(e));
 }
 
 /// One brief written as l.462–466 writes it, every step run whatever failed

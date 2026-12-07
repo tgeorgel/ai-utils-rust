@@ -122,6 +122,20 @@ pub(crate) fn stub_slug(stub: &str) -> String {
     keep(&basename(&field(stub, "slug")), |c| c == '-')
 }
 
+/// The planner's memory name for a stub: its `slug:` value reduced to
+/// `[A-Za-z0-9-]` with no `basename` (`awk -F': *' '/^slug:/{print $2;
+/// exit}' | tr -cd '[:alnum:]-'`), so `a/b` gives `ab`.
+pub(crate) fn stub_slug_flat(stub: &str) -> String {
+    keep(&field(stub, "slug"), |c| c == '-')
+}
+
+/// A cap as `[ "$written" -ge "$MAX" ]` reads it: an integer, surrounding
+/// whitespace allowed; `None` when `[` cannot read it (it prints an error
+/// and the test fails), which caps nothing.
+pub(crate) fn cap(raw: &str) -> Option<i64> {
+    raw.trim_matches(is_space).parse::<i64>().ok()
+}
+
 /// `generate_suggestions`: asks the executor for follow-up stubs and writes
 /// them; the number written. Nothing when the suggester is disabled or the
 /// task has no project. `project` is the task's raw `## Project`, `model`
@@ -184,9 +198,7 @@ pub fn generate(
         return 0;
     }
 
-    // `[ "$written" -ge "$SUGGEST_MAX" ]`: a cap `[` cannot read caps
-    // nothing.
-    let cap = max.trim_matches(is_space).parse::<i64>().ok();
+    let cap = cap(max);
     let (mut written, mut skipped) = (0u32, 0u32);
     for stub in split(&text).values() {
         if cap.is_some_and(|c| i64::from(written) >= c) {
@@ -293,7 +305,7 @@ Suggested after '{task_name}' completed in '{project}'.
 /// `stub-NNN`, each `===END===` line ends it, other lines go to the open
 /// stub. A stub with no line makes no file; an unterminated last one is
 /// kept. In file-name order, as `stub-*` globs them.
-fn split(text: &str) -> BTreeMap<String, String> {
+pub(crate) fn split(text: &str) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     let (mut n, mut cur, mut inblk) = (0u32, String::new(), false);
     for line in text.split('\n') {

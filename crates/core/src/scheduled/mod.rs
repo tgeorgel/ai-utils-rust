@@ -13,22 +13,26 @@
 
 pub mod agent;
 pub mod monitor;
+pub mod planner;
 pub mod routes;
 pub mod template;
 
 use crate::config::Config;
 use crate::ctx::Ctx;
-use crate::job::{Due, Permission, agent_from_job, is_due, permission_from_job, read_last_run};
+use crate::job::{
+    Due, Permission, agent_from_job, is_due, permission_from_job, read_last_run, stamp_job_run,
+};
 use crate::notify::Notifier;
 use crate::picker::providers_dir;
-use crate::providers::load_provider;
-use crate::run::io_text;
+use crate::providers::{RunRequest, load_provider};
+use crate::run::{io_text, touch};
 use crate::taskfile::field;
 use chrono::{DateTime, FixedOffset};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// The config readout of l.110–141, as the kinds use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,11 +155,12 @@ pub fn exit_code(o: &JobsOutcome) -> u8 {
     }
 }
 
-/// A job's `## Kind`. The planner arrives with its own task.
+/// A job's `## Kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Template,
     Monitor,
+    Planner,
 }
 
 impl Kind {
@@ -164,6 +169,7 @@ impl Kind {
         match s {
             "template" => Some(Kind::Template),
             "monitor" => Some(Kind::Monitor),
+            "planner" => Some(Kind::Planner),
             _ => None,
         }
     }
@@ -211,13 +217,205 @@ fn abort(err: &mut dyn Write, path: &Path, e: &io::Error) -> JobsOutcome {
     JobsOutcome::Aborted { message, status: 1 }
 }
 
+/// `ai-scheduled: <path>: <error>` on `err`, where bash prints the failing
+/// tool's message and carries on (errexit off).
+pub(super) fn report(err: &mut dyn Write, path: &Path, e: &io::Error) {
+    let _ = writeln!(err, "ai-scheduled: {}: {}", path.display(), io_text(e));
+}
+
+/// `<dir>/<name>`, concatenated as bash does (a name may hold `/`, and an
+/// absolute one does not replace `dir`).
+pub(super) fn concat(dir: &Path, name: &str) -> PathBuf {
+    let mut p = OsString::from(dir.as_os_str());
+    p.push("/");
+    p.push(name);
+    PathBuf::from(p)
+}
+
+/// `$(cat file)`: trailing newlines removed; a failed read prints a line
+/// and reads as empty.
+pub(super) fn cat(path: &Path, err: &mut dyn Write) -> String {
+    match std::fs::read(path) {
+        Ok(b) => String::from_utf8_lossy(&b)
+            .trim_end_matches('\n')
+            .to_owned(),
+        Err(e) => {
+            report(err, path, &e);
+            String::new()
+        }
+    }
+}
+
+/// `show_prompt` (l.488).
+pub(super) fn show_prompt(out: &mut dyn Write, slug: &str, prompt: &str) {
+    let _ = write!(
+        out,
+        "----- PROMPT (job {slug}) -----\n{prompt}\n----- END PROMPT (job {slug}) -----\n"
+    );
+}
+
+/// `cooldown_active <runner>` (l.188): the marker is a regular file
+/// modified less than `auth_cooldown_min` minutes before `now` (a marker
+/// dated in the future is active). `now` is the injected clock
+/// (`deps.now`): bash's `find -mmin -N` reads the wall clock, which is what
+/// `deps.now` is in production. A window that is not a plain number makes
+/// `find` fail, so nothing is active; this is why
+/// `picker::runner_available`, which falls back to 30, is not reused.
+pub(super) fn cooldown_active(ctx: &Ctx, runner: &str, now: SystemTime) -> bool {
+    let Some(marker) = ctx.tree.cooldown_path(runner) else {
+        return false;
+    };
+    let Ok(md) = std::fs::metadata(&marker) else {
+        return false;
+    };
+    if !md.is_file() {
+        return false;
+    }
+    let raw = ctx
+        .cfg
+        .get("auth_cooldown_min")
+        .filter(|v| !v.is_empty())
+        .unwrap_or("30");
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(min) = raw.parse::<u64>() else {
+        return false;
+    };
+    let Ok(mtime) = md.modified() else {
+        return false;
+    };
+    match now.duration_since(mtime) {
+        Ok(age) => age < Duration::from_secs(min.saturating_mul(60)),
+        Err(_) => true,
+    }
+}
+
+/// What an agentic kind's subshell exits with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchStatus {
+    Ok,
+    /// A non-zero status: the loop logs `<kind> dispatch failed (exit N)
+    /// — no state write`.
+    Failed(i32),
+}
+
+/// The outcome of [`agent_call`].
+pub(super) enum Answer {
+    /// Nothing more to do: the provider did not load, or an auth failure
+    /// was handled (marker, log line, notification).
+    Done(DispatchStatus),
+    /// The exit status and the answer (`$(ai_json_text …)`: trailing
+    /// newlines stripped, empty when there is none).
+    Text { rc: i32, text: String },
+}
+
+/// The agent call shared by the monitor and the planner (l.641–668,
+/// l.869–889): `load_provider` (a failure is `return 1`), the job's model
+/// through `ai_model_alias`, no working directory, `scheduled_timeout_min`,
+/// stdout and stderr to two separate files, never merged; then the auth
+/// check on both captures. An auth failure pauses only this runner, and a
+/// good call never clears its marker. `label` names the kind in the
+/// notification (`Monitor`, `Planner`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn agent_call(
+    ctx: &Ctx,
+    settings: &Settings,
+    job: &ResolvedJob,
+    prompt: String,
+    deps: &JobsDeps,
+    label: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Answer {
+    let (slug, runner) = (job.slug.as_str(), job.runner.as_str());
+    let provider = match load_provider(runner, Some(&providers_dir(ctx)), &ctx.cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = writeln!(err, "{e}");
+            return Answer::Done(DispatchStatus::Failed(1));
+        }
+    };
+    let model = provider.model_alias(&job.model_raw);
+    let (json, errf) = match (
+        tempfile::NamedTempFile::new(),
+        tempfile::NamedTempFile::new(),
+    ) {
+        (Ok(j), Ok(e)) => (j, e),
+        (Err(e), _) | (_, Err(e)) => {
+            // bash goes on with an empty path, and the call answers nothing.
+            let _ = writeln!(err, "ai-scheduled: mktemp: {}", io_text(&e));
+            return Answer::Text {
+                rc: 1,
+                text: String::new(),
+            };
+        }
+    };
+    let req = RunRequest {
+        prompt,
+        model,
+        workdir: None,
+        timeout: Duration::from_secs(settings.timeout_min.saturating_mul(60)),
+        json_out: json.path().to_path_buf(),
+        err_out: errf.path().to_path_buf(),
+        env: vec![(
+            "PATH".to_owned(),
+            call_path(ctx, deps.path).to_string_lossy().into_owned(),
+        )],
+    };
+    let rc = match provider.run(&req) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "ai-scheduled: {}: {}", provider.name(), io_text(&e));
+            127
+        }
+    };
+
+    if provider.is_auth_failure(json.path()) || provider.is_auth_failure(errf.path()) {
+        if let Some(marker) = ctx.tree.cooldown_path(runner)
+            && let Err(e) = touch(&marker)
+        {
+            report(err, &marker, &e);
+        }
+        drop((json, errf));
+        log(
+            out,
+            &format!(
+                "job '{slug}': auth failure on runner '{runner}' — deferred, no state write, that runner paused"
+            ),
+        );
+        deps.notifier.critical(
+            &format!("ai-scheduled [{runner}]: Auth Failure"),
+            &format!("{label} '{slug}' deferred: re-authenticate this runner."),
+        );
+        return Answer::Done(DispatchStatus::Ok);
+    }
+    let text = provider.json_text(json.path());
+    Answer::Text { rc, text }
+}
+
+/// The run's last command, `stamp_job_run`: `mkdir -p .state` then the
+/// `.run` file. A failure prints a line; its status is the subshell's.
+pub(super) fn stamp(ctx: &Ctx, slug: &str, deps: &JobsDeps, err: &mut dyn Write) -> DispatchStatus {
+    let state = ctx.tree.sched_state();
+    if let Err(e) = std::fs::create_dir_all(&state) {
+        report(err, &state, &e);
+        return DispatchStatus::Failed(1);
+    }
+    if let Err(e) = stamp_job_run(&ctx.tree, slug, (deps.now)()) {
+        report(err, &concat(&state, &format!("{slug}.run")), &e);
+        return DispatchStatus::Failed(1);
+    }
+    DispatchStatus::Ok
+}
+
 /// awk `$1` of a one-line value.
 fn first_token(v: &str) -> &str {
     v.split([' ', '\t']).find(|s| !s.is_empty()).unwrap_or("")
 }
 
 /// bash `[[:space:]]` in the C locale.
-fn is_space(b: u8) -> bool {
+pub(super) fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
@@ -250,7 +448,7 @@ fn looks_like_job(c: &[u8]) -> bool {
 
 /// The entries of `scheduled/` a bash glob sees: no dotfiles, in byte
 /// order (the C locale). An unreadable directory globs nothing.
-fn glob(dir: &Path) -> Vec<OsString> {
+pub(super) fn glob(dir: &Path) -> Vec<OsString> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -460,14 +658,23 @@ pub fn jobs_run(
             }
             // bash runs it in `( … ) || log`: errexit is off inside, and
             // only the subshell's status reaches the loop.
-            Kind::Monitor => {
-                if let monitor::DispatchStatus::Failed(n) =
-                    monitor::dispatch(ctx, &settings, &job, args, deps, out, err)
-                {
+            Kind::Monitor | Kind::Planner => {
+                let (name, status) = if k == Kind::Monitor {
+                    (
+                        "monitor",
+                        monitor::dispatch(ctx, &settings, &job, args, deps, out, err),
+                    )
+                } else {
+                    (
+                        "planner",
+                        planner::dispatch(ctx, &settings, &job, args, deps, out, err),
+                    )
+                };
+                if let DispatchStatus::Failed(n) = status {
                     log(
                         out,
                         &format!(
-                            "job '{}': monitor dispatch failed (exit {n}) — no state write",
+                            "job '{}': {name} dispatch failed (exit {n}) — no state write",
                             job.slug
                         ),
                     );

@@ -17,63 +17,16 @@ use pretty_assertions::assert_eq;
 use std::os::unix::fs::PermissionsExt;
 use support::launcher::Fixture;
 use support::sched::{
-    Inv, MAILER, Side, assert_inbox_absent, bash_side, fixture, fresh_mtime, job, lapsed_mtime,
-    rust_side, script_provider, serial, set_mtime,
+    Inv, MAILER, compare, fresh, job, lapsed_mtime, one, one_stderr_differs, put, script_provider,
+    serial, set_mtime,
 };
 
 const DAY: &str = "2026-12-06";
 const MAIL: &str = "agent_mail_to=op@example.test\nagent_mail_reply_to=op+agent@example.test\n";
 const SNAP_NO: &str = "===SNAPSHOT===\nstate\n===END===\n===SIGNAL===\nno\n===END===\n";
 
-/// The fixture config: `default_runner=fake`, `brain_root`, the mailer,
-/// then `extra` (the mail lines are not implied).
-fn config(fx: &Fixture, extra: &str) -> String {
-    fx.config(&format!(
-        "default_runner=fake\nbrain_root=$HOME/brain\nagent_mail_cmd=$HOME/fakemail\n{extra}"
-    ))
-}
-
-/// Twin fixtures, `prepare`d alike; the Rust config text.
-fn twins(extra: &str, prepare: &dyn Fn(&Fixture)) -> (Fixture, Fixture, String) {
-    let (bx, _) = fixture("");
-    let (rx, _) = fixture("");
-    config(&bx, extra);
-    let cfg = config(&rx, extra);
-    prepare(&bx);
-    prepare(&rx);
-    (bx, rx, cfg)
-}
-
-/// Runs `invs` in order on both twins; every pair must be equal. Returns
-/// the Rust sides.
-fn compare(name: &str, extra: &str, prepare: &dyn Fn(&Fixture), invs: &[Inv]) -> Vec<Side> {
-    let (bx, rx, cfg) = twins(extra, prepare);
-    invs.iter()
-        .enumerate()
-        .map(|(i, inv)| {
-            let bash = bash_side(&bx, inv);
-            let (rust, _) = rust_side(&rx, &cfg, inv);
-            assert_eq!(rust, bash, "{name} #{i} {inv:?}");
-            assert_inbox_absent(&rust);
-            rust
-        })
-        .collect()
-}
-
-fn one(name: &str, extra: &str, prepare: &dyn Fn(&Fixture)) -> Side {
-    compare(name, extra, prepare, &[Inv::force()])
-        .pop()
-        .unwrap()
-}
-
 fn monitor(extra: &str, body: &str) -> String {
     format!("## Kind: monitor\n## Schedule: daily\n{extra}\n{body}")
-}
-
-fn put(fx: &Fixture, rel: &str, text: &str) {
-    let p = fx.tasks().join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    std::fs::write(p, text).unwrap();
 }
 
 fn project(fx: &Fixture) {
@@ -82,12 +35,6 @@ fn project(fx: &Fixture) {
 
 fn age(path: &std::path::Path, secs: u64) {
     set_mtime(path, lapsed_mtime(secs));
-}
-
-/// A marker active on both sides.
-fn fresh(fx: &Fixture, rel: &str) {
-    put(fx, rel, "");
-    set_mtime(&fx.tasks().join(rel), fresh_mtime());
 }
 
 fn failing_mailer(fx: &Fixture, script: &str) {
@@ -611,36 +558,13 @@ fn monitor_matches_bash() {
     assert!(s.tree.contains_key(".auth-cooldown-fake"));
 }
 
-fn is_root() -> bool {
-    rustix::process::geteuid().is_root()
-}
-
-/// Like [`one`], but stderr is not compared: bash prints each failing
-/// tool's message, Rust one line of its own (the departure family). Both
-/// must print something.
-fn one_stderr_differs(name: &str, prepare: &dyn Fn(&Fixture)) -> Side {
-    let (bx, rx, cfg) = twins(MAIL, prepare);
-    let inv = Inv::force();
-    let mut bash = bash_side(&bx, &inv);
-    let (mut rust, _) = rust_side(&rx, &cfg, &inv);
-    assert!(!bash.stderr.is_empty() && !rust.stderr.is_empty(), "{name}");
-    eprintln!(
-        "{name}: bash stderr:\n{}rust stderr:\n{}",
-        bash.stderr, rust.stderr
-    );
-    bash.stderr.clear();
-    rust.stderr.clear();
-    assert_eq!(rust, bash, "{name}");
-    rust
-}
-
 /// Write failures inside the monitor, where bash's errexit is off: only an
 /// ordinary user can hit them (root ignores mode bits), so
 /// `scripts/test-linux` runs this again as nobody.
 #[test]
 fn monitor_nonroot_matches_bash() {
     bashref_test!();
-    if is_root() {
+    if support::sched::is_root() {
         eprintln!("skipped: running as root, modes are ignored");
         return;
     }
@@ -657,7 +581,7 @@ fn monitor_nonroot_matches_bash() {
     // The journal directory cannot be created: the log still says
     // `report →`, the memory names it, the notification goes out, and the
     // run is stamped.
-    let s = one_stderr_differs("journal not creatable", &|fx| {
+    let s = one_stderr_differs("journal not creatable", MAIL, &|fx| {
         agent(fx);
         let personal = fx.root().join("brain/personal");
         std::fs::create_dir_all(&personal).unwrap();
@@ -668,7 +592,7 @@ fn monitor_nonroot_matches_bash() {
 
     // `.state/` not writable: snapshot, memory and stamp all fail; the
     // stamp's status is the subshell's.
-    let s = one_stderr_differs("state not writable", &|fx| {
+    let s = one_stderr_differs("state not writable", MAIL, &|fx| {
         agent(fx);
         let state = fx.tasks().join("scheduled/.state");
         std::fs::create_dir_all(&state).unwrap();

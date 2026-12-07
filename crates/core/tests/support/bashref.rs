@@ -143,3 +143,29 @@ pub fn cut_functions(src: &str, names: &[&str]) -> String {
     }
     out
 }
+
+/// The double-quoted assignment `<name>="…"` in `src`, the n-th one.
+pub fn assigned(src: &str, name: &str, n: usize) -> String {
+    let open = format!("{name}=\"");
+    let mut from = 0;
+    for _ in 0..=n {
+        from += src[from..].find(&open).unwrap_or_else(|| panic!("{name}")) + open.len();
+    }
+    let len = src[from..].find('"').unwrap();
+    let raw = &src[from..from + len];
+    assert!(!raw.contains(['\\', '`']), "{raw}");
+    raw.to_owned()
+}
+
+/// Joins `pieces` with `$<name>` between them: the bash text they were
+/// split from.
+pub fn joined(pieces: &[&str], names: &[&str]) -> String {
+    assert_eq!(pieces.len(), names.len() + 1);
+    let mut out = pieces[0].to_owned();
+    for (n, p) in names.iter().zip(&pieces[1..]) {
+        out.push('$');
+        out.push_str(n);
+        out.push_str(p);
+    }
+    out
+}

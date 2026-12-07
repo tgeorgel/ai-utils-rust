@@ -191,34 +191,9 @@ fn memory_only_on_conclusive_run() {
     assert_eq!(m, "2026-12-06 09:41 | perm=propose | signal=no | nothing\n");
 }
 
-/// The double-quoted assignment `<name>="…"` in `src`, the n-th one.
-fn assigned(src: &str, name: &str, n: usize) -> String {
-    let open = format!("{name}=\"");
-    let mut from = 0;
-    for _ in 0..=n {
-        from += src[from..].find(&open).unwrap_or_else(|| panic!("{name}")) + open.len();
-    }
-    let len = src[from..].find('"').unwrap();
-    let raw = &src[from..from + len];
-    assert!(!raw.contains(['\\', '`']), "{raw}");
-    raw.to_owned()
-}
-
-/// Joins `pieces` with `$<name>` between them: the bash text they were
-/// split from.
-fn joined(pieces: &[&str], names: &[&str]) -> String {
-    assert_eq!(pieces.len(), names.len() + 1);
-    let mut out = pieces[0].to_owned();
-    for (n, p) in names.iter().zip(&pieces[1..]) {
-        out.push('$');
-        out.push_str(n);
-        out.push_str(p);
-    }
-    out
-}
-
 #[test]
 fn texts_derive_from_reference() {
+    use support::bashref::{assigned, joined};
     let src = support::bashref::cut_functions(
         &support::bashref::ai_scheduled_source(),
         &["dispatch_monitor"],

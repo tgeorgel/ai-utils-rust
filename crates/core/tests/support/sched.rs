@@ -297,6 +297,12 @@ pub fn bash_side(fx: &Fixture, inv: &Inv) -> Side {
     let args = inv.cli();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut cmd = fx.command("ai-scheduled", &args, &[]);
+    // An empty working directory: with nullglob on, the planner's
+    // `ls -t done/*.md` on an empty done/ lists the cwd (a recorded
+    // departure; Rust never reads the cwd).
+    let cwd = fx.root().join("cwd");
+    std::fs::create_dir_all(&cwd).expect("create cwd");
+    cmd.current_dir(&cwd);
     let log = fx.root().join("notify.txt");
     let _ = std::fs::remove_file(&log);
     let out = output_retrying(&mut cmd);
@@ -372,4 +378,81 @@ pub fn fresh_mtime() -> std::time::SystemTime {
 pub fn assert_inbox_absent(side: &Side) {
     assert!(!side.dirs.iter().any(|d| d == "inbox"), "{:?}", side.dirs);
     assert!(!side.tree.keys().any(|k| k.starts_with("inbox")));
+}
+
+/// The fixture config: `default_runner=fake`, `brain_root`, the mailer,
+/// then `extra` (the mail lines are not implied).
+pub fn config(fx: &Fixture, extra: &str) -> String {
+    fx.config(&format!(
+        "default_runner=fake\nbrain_root=$HOME/brain\nagent_mail_cmd=$HOME/fakemail\n{extra}"
+    ))
+}
+
+/// Twin fixtures, `prepare`d alike; the Rust config text.
+pub fn twins(extra: &str, prepare: &dyn Fn(&Fixture)) -> (Fixture, Fixture, String) {
+    let (bx, _) = fixture("");
+    let (rx, _) = fixture("");
+    config(&bx, extra);
+    let cfg = config(&rx, extra);
+    prepare(&bx);
+    prepare(&rx);
+    (bx, rx, cfg)
+}
+
+/// Runs `invs` in order on both twins; every pair must be equal. Returns
+/// the Rust sides.
+pub fn compare(name: &str, extra: &str, prepare: &dyn Fn(&Fixture), invs: &[Inv]) -> Vec<Side> {
+    let (bx, rx, cfg) = twins(extra, prepare);
+    invs.iter()
+        .enumerate()
+        .map(|(i, inv)| {
+            let bash = bash_side(&bx, inv);
+            let (rust, _) = rust_side(&rx, &cfg, inv);
+            pretty_assertions::assert_eq!(rust, bash, "{name} #{i} {inv:?}");
+            assert_inbox_absent(&rust);
+            rust
+        })
+        .collect()
+}
+
+pub fn one(name: &str, extra: &str, prepare: &dyn Fn(&Fixture)) -> Side {
+    compare(name, extra, prepare, &[Inv::force()])
+        .pop()
+        .unwrap()
+}
+
+/// Writes `tasks/<rel>`, creating its directory.
+pub fn put(fx: &Fixture, rel: &str, text: &str) {
+    let p = fx.tasks().join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// A marker active on both sides.
+pub fn fresh(fx: &Fixture, rel: &str) {
+    put(fx, rel, "");
+    set_mtime(&fx.tasks().join(rel), fresh_mtime());
+}
+
+/// Like [`one`], but stderr is not compared: bash prints each failing
+/// tool's message, Rust one line of its own (the departure family). Both
+/// must print something.
+pub fn one_stderr_differs(name: &str, extra: &str, prepare: &dyn Fn(&Fixture)) -> Side {
+    let (bx, rx, cfg) = twins(extra, prepare);
+    let inv = Inv::force();
+    let mut bash = bash_side(&bx, &inv);
+    let (mut rust, _) = rust_side(&rx, &cfg, &inv);
+    assert!(!bash.stderr.is_empty() && !rust.stderr.is_empty(), "{name}");
+    eprintln!(
+        "{name}: bash stderr:\n{}rust stderr:\n{}",
+        bash.stderr, rust.stderr
+    );
+    bash.stderr.clear();
+    rust.stderr.clear();
+    pretty_assertions::assert_eq!(rust, bash, "{name}");
+    rust
+}
+
+pub fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
 }

@@ -12,7 +12,7 @@
 //! derives every text from the reference again and compares.
 
 use crate::job::Permission;
-use crate::scheduled::Settings;
+use crate::scheduled::{Settings, is_space};
 use crate::taskfile::field;
 use crate::tree::Tree;
 use chrono::{DateTime, FixedOffset};
@@ -105,11 +105,6 @@ pub fn permission_block(agent: Option<&str>, perm: Option<Permission>) -> String
         }
     }
     out
-}
-
-/// bash `[[:space:]]` in the C locale.
-fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
 /// `tail -n <lines>`: the last `lines` lines of `bytes`, a final line with
