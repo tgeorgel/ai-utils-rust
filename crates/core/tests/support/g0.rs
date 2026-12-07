@@ -1,6 +1,7 @@
 //! The G0 harness (spec §7): unattended sweeps over one tree, each claim
 //! run in-process by `run::run`, the `script.sh` stub as every runner.
-//! Shared by `g0_shared` and `g0_worktree`. Rust only.
+//! Shared by `g0_shared`, `g0_worktree`, `g0_brief` and (as a tree that bash
+//! also runs on) `interop_brief`.
 //!
 //! The test `Spawner` queues what the sweep claimed; the run starts once
 //! `sweep` has returned, so the inbox lock is never held during a run (as
@@ -9,8 +10,15 @@
 //! per sweep (result files are named to the minute), and by
 //! `auth_cooldown_min` when a test waits out a cooldown. It starts at the
 //! wall clock because `run` stamps cooldown markers with the real time.
+//!
+//! Briefs (`g0_brief`): `decompose_once` is the unattended `ai-brief`
+//! launch, its spawner decomposing in-process straight away (production:
+//! a detached tmux session), on the same fake clock and the same stub
+//! response queue; `promote` is the human's move into `inbox/`.
 use super::launcher::Fixture;
 use super::run::{LogNotifier, Proposals};
+use ai_core::brief::decompose::{BriefDeps, DecomposeArgs, DecomposeOutcome, decompose};
+use ai_core::brief::launch::{BriefLaunch, BriefSpawner, LaunchDeps, LaunchOutcome, launch};
 use ai_core::ctx::Ctx;
 use ai_core::notify::Notifier;
 use ai_core::picker::Sessions;
@@ -110,6 +118,34 @@ pub struct G0 {
     pub outputs: RefCell<Vec<(String, String)>>,
     pub proposals: Proposals,
     pub notifications: LogNotifier,
+    /// Every decomposition `decompose_once` started, in order.
+    pub decompositions: RefCell<Vec<DecomposeOutcome>>,
+    /// Each decomposition's stdout and stderr, in order.
+    pub brief_outputs: RefCell<Vec<(String, String)>>,
+}
+
+/// `ai-brief --run <brief> --runner <runner>`, run as soon as the launcher
+/// spawns it.
+struct Decomposer<'a>(&'a G0);
+impl BriefSpawner for Decomposer<'_> {
+    fn spawn(&self, l: &BriefLaunch) -> io::Result<()> {
+        let g = self.0;
+        let now = fake_now;
+        let deps = BriefDeps {
+            notifier: &g.notifications,
+            now: &now,
+        };
+        let args = DecomposeArgs {
+            brief_file: &l.brief_file,
+            runner_flag: Some(&l.runner),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let o = decompose(&g.ctx, &args, &deps, &mut out, &mut err);
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+        g.brief_outputs.borrow_mut().push((text(out), text(err)));
+        g.decompositions.borrow_mut().push(o);
+        Ok(())
+    }
 }
 
 impl G0 {
@@ -138,6 +174,8 @@ impl G0 {
             outputs: RefCell::new(Vec::new()),
             proposals: Proposals::default(),
             notifications: LogNotifier::default(),
+            decompositions: RefCell::new(Vec::new()),
+            brief_outputs: RefCell::new(Vec::new()),
         }
     }
 
@@ -154,6 +192,55 @@ impl G0 {
         );
         self.fx.task(name, &body, mtime);
         body
+    }
+
+    /// `briefs/<name>.md` holding `body`, with the given mtime.
+    pub fn brief(&self, name: &str, body: &str, mtime: i64) -> PathBuf {
+        let p = self.path(&format!("briefs/{name}.md"));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, body).unwrap();
+        let t = if mtime >= 0 {
+            std::time::UNIX_EPOCH + Duration::from_secs(mtime as u64)
+        } else {
+            std::time::UNIX_EPOCH - Duration::from_secs(mtime.unsigned_abs())
+        };
+        fs::File::options()
+            .write(true)
+            .open(&p)
+            .and_then(|f| f.set_modified(t))
+            .unwrap();
+        p
+    }
+
+    /// One unattended `ai-brief` (no brief named, the default runner): the
+    /// launch, and the decomposition it started, run straight away (see
+    /// `decompositions`).
+    pub fn decompose_once(&self) -> LaunchOutcome {
+        let spawner = Decomposer(self);
+        let deps = LaunchDeps {
+            sessions: &NoSessions,
+            spawner: &spawner,
+            now: fake_now,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        launch(&self.ctx, None, None, &deps, &mut out, &mut err)
+    }
+
+    /// The outcomes of every decomposition so far.
+    pub fn decompositions(&self) -> Vec<DecomposeOutcome> {
+        self.decompositions.borrow().clone()
+    }
+
+    /// The human's promotion: `backlog-for-review/<file>` moved into
+    /// `inbox/`, its mtime kept.
+    pub fn promote(&self, file: &str) {
+        let inbox = self.path("inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        fs::rename(
+            self.path(&format!("backlog-for-review/{file}")),
+            inbox.join(file),
+        )
+        .unwrap_or_else(|e| panic!("promote {file}: {e}"));
     }
 
     /// `new`, with `demo` isolated: `## Isolation: worktree` on the
