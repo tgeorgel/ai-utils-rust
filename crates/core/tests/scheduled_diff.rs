@@ -45,6 +45,10 @@ fn compare(
             assert_eq!(rust.calls, 0, "{name}");
             assert!(rust.mails.is_empty(), "{name}");
             assert!(rust.journal.is_empty(), "{name}");
+            // `## Automation: auto` is the one route into the queue.
+            if name != "automation" {
+                assert_inbox_absent(&rust);
+            }
             (rust, outcome)
         })
         .collect()
