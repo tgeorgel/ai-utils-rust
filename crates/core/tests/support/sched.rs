@@ -164,6 +164,9 @@ pub struct Call {
     pub args: Vec<String>,
     /// The provider that made it.
     pub runner: String,
+    /// `calls/N.env`: the worktree and runner variables as the call saw
+    /// them.
+    pub env: String,
     /// `PATH` as the call saw it (`calls/N.path`, written by the
     /// `stub_hook` this fixture appends to each script provider).
     pub path: String,
@@ -191,6 +194,7 @@ fn calls(fx: &Fixture) -> Vec<Call> {
             prompt: m(&String::from_utf8_lossy(&c.prompt)),
             args: c.args.iter().map(|a| m(a)).collect(),
             runner: c.runner,
+            env: m(&std::fs::read_to_string(dir.join(format!("{}.env", i + 1))).unwrap_or_default()),
             path: m(
                 &std::fs::read_to_string(dir.join(format!("{}.path", i + 1))).unwrap_or_default(),
             ),

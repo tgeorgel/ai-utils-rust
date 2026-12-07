@@ -211,6 +211,41 @@ fn monitor_prompt_matches_bash() {
     );
 }
 
+/// The CARRY config case through a real run: four messages against a cap
+/// written `03`, a `00` memory bound (the ledger trimmed to nothing), and
+/// a `07` timeout in the call.
+#[test]
+fn monitor_config_readout_matches_bash() {
+    bashref_test!();
+    let _s = serial();
+    let msg = |n| format!("===MESSAGE===\nsubject: s{n}\n---\nb\n===END===\n");
+    let text = format!("{SNAP_NO}{}{}{}{}", msg(1), msg(2), msg(3), msg(4));
+    let s = one(
+        "config 00/03 run",
+        &format!("{MAIL}agent_memory_lines=00\nagent_messages_max=03\nscheduled_timeout_min=07\n"),
+        &|fx| {
+            job(
+                fx,
+                "w.md",
+                &monitor(
+                    "## Agent: ops\n## Permission: act\n## Routes: message\n## Model: big\n",
+                    "B\n",
+                ),
+            );
+            put(fx, "scheduled/.state/w.memory.md", "old line\n");
+            fx.respond(1, 0, None, &text);
+        },
+    );
+    assert!(
+        s.stdout.contains("message 4 dropped (cap 03)"),
+        "{}",
+        s.stdout
+    );
+    assert_eq!(s.mails.len(), 3);
+    assert_eq!(s.tree["scheduled/.state/w.memory.md"], "");
+    assert_eq!(s.calls[0].args, ["stub-large", "", "420"]);
+}
+
 #[test]
 fn monitor_matches_bash() {
     bashref_test!();
@@ -364,8 +399,12 @@ fn monitor_matches_bash() {
 
     // Odd job slugs: raw for .run, snapshot and journal; the memory path
     // lowercased and stripped of whitespace.
-    for name in ["Watch.md", "my job.md", "x.y.md"] {
-        one(name, MAIL, &|fx| {
+    for (name, raw, memory) in [
+        ("Watch.md", "Watch", "watch"),
+        ("my job.md", "my job", "myjob"),
+        ("x.y.md", "x.y", "x.y"),
+    ] {
+        let s = one(name, MAIL, &|fx| {
             job(
                 fx,
                 name,
@@ -373,12 +412,45 @@ fn monitor_matches_bash() {
             );
             fx.respond(1, 0, None, &signal(REPORT, ""));
         });
+        for k in [
+            format!("scheduled/.state/{raw}.run"),
+            format!("scheduled/.state/{raw}.snapshot.md"),
+            format!("scheduled/.state/{memory}.memory.md"),
+        ] {
+            assert!(
+                s.tree.contains_key(&k),
+                "{name}: {k} in {:?}",
+                s.tree.keys()
+            );
+        }
+        assert!(
+            s.journal.contains_key(&format!("monitor-{raw}-{DAY}.md")),
+            "{name}: {:?}",
+            s.journal
+        );
     }
+
+    // Files the glob does not dispatch: a dotfile and a monitor without
+    // `.md` (named in the WARNING line). A directory `d.md` is
+    // `directory_job_matches_bash`'s (Task 1: bash's awk warnings there are
+    // a recorded stderr departure).
+    let s = one("odd files", MAIL, &|fx| {
+        job(fx, ".hidden.md", &monitor("", "H\n"));
+        job(fx, "stray.txt", &monitor("", "S\n"));
+        job(fx, "w.md", &monitor("", "W\n"));
+        fx.respond(1, 0, None, SNAP_NO);
+    });
+    assert_eq!(s.calls.len(), 1);
+    assert!(
+        s.stdout.contains("WARNING: 'stray.txt' looks like a job"),
+        "{}",
+        s.stdout
+    );
 
     // A read agent: the stub template is withheld, but a stub it emits on a
     // signal is still written (bash gates the prompt only). A plain job
     // with no project likewise.
-    one("read agent stub", MAIL, &|fx| {
+    let s = one("read agent stub", MAIL, &|fx| {
         project(fx);
         job(
             fx,
@@ -398,10 +470,22 @@ fn monitor_matches_bash() {
             ),
         );
     });
-    one("no project stub", MAIL, &|fx| {
+    assert!(
+        s.tree.contains_key("suggestions/from-read.md"),
+        "{:?}",
+        s.tree
+    );
+    assert!(
+        s.stdout
+            .contains("===MESSAGE===/===BRIEF=== blocks refused"),
+        "{}",
+        s.stdout
+    );
+    let s = one("no project stub", MAIL, &|fx| {
         job(fx, "w.md", &monitor("", "W\n"));
         fx.respond(1, 0, None, &signal("", &stub("orphan")));
     });
+    assert!(s.tree.contains_key("suggestions/orphan.md"), "{:?}", s.tree);
 
     // The routes through the whole run.
     let routes_text = format!(
@@ -414,6 +498,43 @@ fn monitor_matches_bash() {
         fx.respond(1, 0, None, &routes_text);
     });
     assert_eq!(s.mails.len(), 2);
+    assert!(s.tree.contains_key("briefs/demo-topic-brief.md"));
+    assert!(s.tree.contains_key("briefs/evil-brief.md"));
+    let names: String = [
+        "demo-topic",
+        "../../inbox/evil.md",
+        "done-one",
+        ".hidden",
+        "x.md",
+        "x-brief",
+        "",
+        "twice",
+        "twice",
+    ]
+    .iter()
+    .map(|n| format!("===BRIEF===\nslug: {n}\n---\nbody of {n}\n===END===\n"))
+    .collect();
+    let s = one(
+        "brief names",
+        &format!("{MAIL}agent_briefs_max=20\n"),
+        &|fx| {
+            agent(fx);
+            put(fx, "briefs/done/done-one-brief.md", "original\n");
+            fx.respond(1, 0, None, &format!("{SNAP_NO}{names}"));
+        },
+    );
+    assert!(
+        s.stdout
+            .contains("brief 'done-one-brief.md' already exists"),
+        "{}",
+        s.stdout
+    );
+    assert!(
+        s.stdout.contains("brief 'twice-brief.md' already exists"),
+        "{}",
+        s.stdout
+    );
+    assert_eq!(s.tree["briefs/done/done-one-brief.md"], "original\n");
     let cut = format!(
         "{SNAP_NO}===MESSAGE===\nsubject: {}\n---\nb\n===END===\n",
         "é".repeat(150)
@@ -463,6 +584,15 @@ fn monitor_matches_bash() {
     });
     assert_eq!(s.calls.len(), 1);
     assert_eq!(s.calls[0].runner, "beta");
+    assert!(
+        s.stdout.contains("job 'a-tpl': rendered → "),
+        "{}",
+        s.stdout
+    );
+    assert!(
+        s.stdout
+            .contains("job 'b-mon': skipped, runner 'fake' is in auth cooldown")
+    );
     assert!(s.tree.contains_key(".auth-cooldown-beta"));
     assert!(s.tree.contains_key(".auth-cooldown-fake"));
     // With fake's marker lapsed, a good call on fake leaves it in place.
