@@ -141,20 +141,20 @@ fn md_names(dir: &Path) -> Vec<String> {
 }
 
 /// `ls -t "$DONE_DIR"/*.md | head -15`, then `[ -f ]`: newest first by
-/// mtime (full precision), ties in name order. A directory is not an entry
-/// (ls lists its contents apart, see the module departures); a dangling
-/// symlink is, by its own mtime, and takes a slot before `[ -f ]` drops it.
+/// mtime (full precision), ties in name order. A directory (or a link to
+/// one) is not an entry: ls lists its contents apart, see the module
+/// departures. A symlink is sorted by its own mtime, not its target's
+/// (measured); a dangling one takes a slot before `[ -f ]` drops it.
 fn recent_done(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut entries: Vec<(SystemTime, String, PathBuf)> = Vec::new();
     for name in md_names(dir) {
         let path = concat(dir, &name);
-        let mtime = match std::fs::metadata(&path) {
-            Ok(md) if md.is_dir() => continue,
+        if std::fs::metadata(&path).is_ok_and(|md| md.is_dir()) {
+            continue;
+        }
+        let mtime = match std::fs::symlink_metadata(&path) {
             Ok(md) => md.modified(),
-            Err(_) => match std::fs::symlink_metadata(&path) {
-                Ok(md) => md.modified(),
-                Err(_) => continue,
-            },
+            Err(_) => continue,
         };
         let Ok(mtime) = mtime else { continue };
         entries.push((mtime, name, path));

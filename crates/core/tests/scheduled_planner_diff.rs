@@ -209,6 +209,90 @@ fn planner_prompt_matches_bash() {
     );
 }
 
+/// Measures two `ls -t` readings the matrix cannot see.
+///
+/// - nullglob (l.933) on and no `done/*.md`: bash runs a bare `ls -t`, so
+///   it summarises the working directory's files; a `.md` directory in
+///   `done/` has its contents listed apart, read against the cwd too. Rust
+///   never reads the cwd (a recorded departure): the sides are equal once
+///   bash's cwd entries are taken out.
+/// - A live symlink in `done/` is sorted by its own mtime, not its
+///   target's (`ls -t` reads the link).
+#[test]
+fn planner_done_listing_matches_bash() {
+    bashref_test!();
+    let _s = serial();
+    let show = Inv {
+        force: true,
+        ..Inv::show_prompt()
+    };
+    let from_cwd = |fx: &Fixture, name: &str| {
+        let cwd = fx.root().join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join(name), "## Summary\nfrom cwd\n").unwrap();
+    };
+    for (name, prepare, cwd_block, rust_block) in [
+        (
+            "empty done/",
+            &(|fx: &Fixture| {
+                from_cwd(fx, "stray.md");
+                put(fx, "done/notes.txt", "x\n");
+            }) as &dyn Fn(&Fixture),
+            "### stray.md\n## Summary\nfrom cwd\n\n",
+            "(none)",
+        ),
+        (
+            "md directory in done/",
+            &|fx: &Fixture| {
+                from_cwd(fx, "inner.md");
+                put(fx, "done/x.md", "## Summary\nreal\n");
+                put(fx, "done/dir.md/inner.md", "## Summary\nnested\n");
+            },
+            "### inner.md\n## Summary\nfrom cwd\n\n",
+            "",
+        ),
+    ] {
+        let (bx, rx, cfg) = twins(MAIL, &|fx| {
+            prepare(fx);
+            job(fx, "p.md", &planner("", "P\n"));
+        });
+        let mut bash = bash_side(&bx, &show);
+        let (rust, _) = rust_side(&rx, &cfg, &show);
+        assert!(bash.stdout.contains(cwd_block), "{name}: {}", bash.stdout);
+        let marker = "--- PROJECT FILES";
+        let at = bash.stdout.find(marker).unwrap();
+        let head = bash.stdout[..at].replacen(cwd_block, rust_block, 1);
+        bash.stdout = format!("{head}{}", &bash.stdout[at..]);
+        assert_eq!(rust, bash, "{name}");
+    }
+
+    // A live link: 16 files at base(), a link made now to a target older
+    // than all of them.
+    let v = compare(
+        "live done link",
+        MAIL,
+        &|fx| {
+            for i in 0..16 {
+                let rel = format!("done/t{i:02}.md");
+                put(fx, &rel, "## Summary\ns\n");
+                set_mtime(&fx.tasks().join(rel), base());
+            }
+            let target = fx.root().join("old-target.md");
+            std::fs::write(&target, "## Summary\nlinked\n").unwrap();
+            set_mtime(&target, base() - Duration::from_secs(3600));
+            std::os::unix::fs::symlink(&target, fx.tasks().join("done/a-link.md")).unwrap();
+            job(fx, "p.md", &planner("", "P\n"));
+        },
+        &[show],
+    );
+    assert!(
+        v[0].stdout
+            .contains("---\n### a-link.md\n## Summary\nlinked\n\n### t00.md"),
+        "{}",
+        v[0].stdout
+    );
+}
+
 #[test]
 fn planner_matches_bash() {
     bashref_test!();
