@@ -50,12 +50,13 @@ exec docker run --rm \
       rm -rf "$home" && mkdir -p "$home" && chown 65534:65534 "$home"
       built=/tmp/aiu-nonroot-build.log
       cargo test -p ai-core --no-run --test worktree_life_diff --test run_landing_diff --test brief_run_diff \
-        --test brief_launch --test scheduled_diff --test scheduled_agent_diff 2> "$built" \
+        --test brief_launch --test scheduled_diff --test scheduled_agent_diff --test scheduled_routes_diff 2> "$built" \
         || { cat "$built"; exit 1; }
       for pair in worktree_life_diff:case_10_teardown_e run_landing_diff:landing_remove_refused \
           brief_run_diff:archive_not_writable_aborts brief_run_diff:restore_not_writable_aborts \
           brief_run_diff:unreadable_brief_aborts brief_launch:move_failure_aborts \
-          scheduled_diff:sweep_nonroot_matches_bash scheduled_agent_diff:memory_ledger_nonroot_matches_bash; do
+          scheduled_diff:sweep_nonroot_matches_bash scheduled_agent_diff:memory_ledger_nonroot_matches_bash \
+          scheduled_routes_diff:routes_nonroot_matches_bash; do
         bin=$(sed -n "s|^ *Executable tests/${pair%%:*}\.rs (\(.*\))\$|\1|p" "$built")
         [ -n "$bin" ] || { echo "test-linux: no binary for ${pair%%:*}" >&2; exit 1; }
         out=$(setpriv --reuid=65534 --regid=65534 --clear-groups env HOME="$home" \

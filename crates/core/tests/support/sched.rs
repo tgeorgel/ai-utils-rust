@@ -24,7 +24,7 @@ pub const RUNNER: &str = "fake";
 pub const BASE: &str = "brain_root=$HOME/brain\nagent_mail_cmd=$HOME/fakemail\nagent_mail_to=op@example.test\nagent_mail_reply_to=op+agent@example.test\n";
 
 /// `test_operator_routes.py`'s `MAILER`, with the log directory written in.
-const MAILER: &str = r#"#!/bin/bash
+pub const MAILER: &str = r#"#!/bin/bash
 n=$(ls "$MAIL_LOG" 2>/dev/null | wc -l)
 d="$MAIL_LOG/$n"; mkdir -p "$d"
 printf '%s\n' "$@" > "$d/args"

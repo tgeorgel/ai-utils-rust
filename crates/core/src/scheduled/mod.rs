@@ -12,6 +12,7 @@
 //! prints its own one-line error where bash prints the tool's.
 
 pub mod agent;
+pub mod routes;
 pub mod template;
 
 use crate::config::Config;
