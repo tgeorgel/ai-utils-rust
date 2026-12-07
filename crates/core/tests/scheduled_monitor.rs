@@ -11,7 +11,7 @@ use ai_core::scheduled::monitor::{
 use pretty_assertions::assert_eq;
 use std::time::{Duration, SystemTime};
 use support::launcher::Fixture;
-use support::sched::{Inv, MAILER, fixture, job, rust_side, serial};
+use support::sched::{Inv, MAILER, fixed_now, fixture, job, rust_side, serial, set_mtime};
 
 const RUNNER: &str = "default_runner=fake\n";
 const SNAP: &str = "===SNAPSHOT===\nstate\n===END===\n===SIGNAL===\nno\n===END===\n";
@@ -120,13 +120,8 @@ fn cooldown_untouched_by_good_call() {
     job(&fx, "w.md", &monitor(""));
     let marker = fx.tasks().join(".auth-cooldown-fake");
     std::fs::write(&marker, "").unwrap();
-    let aged = SystemTime::now() - Duration::from_secs(600);
-    std::fs::File::options()
-        .write(true)
-        .open(&marker)
-        .unwrap()
-        .set_modified(aged)
-        .unwrap();
+    let aged = SystemTime::from(fixed_now()) - Duration::from_secs(600);
+    set_mtime(&marker, aged);
     fx.respond(1, 0, None, SNAP);
     let (side, _) = rust_side(&fx, &cfg, &Inv::force());
     assert_eq!(side.calls.len(), 1, "a lapsed cooldown lets the call run");
@@ -136,7 +131,7 @@ fn cooldown_untouched_by_good_call() {
 
     // A fresh marker skips the job: no call, no state.
     std::fs::remove_dir_all(state(&fx)).unwrap();
-    std::fs::write(&marker, "").unwrap();
+    set_mtime(&marker, SystemTime::from(fixed_now()));
     let (side, _) = rust_side(&fx, &cfg, &Inv::force());
     assert_eq!(
         side.stdout,
@@ -290,4 +285,33 @@ fn extract_block_like_awk() {
         "to the end, newlines stripped"
     );
     assert_eq!(extract_block(" ===S===\na", "===S==="), "");
+}
+
+/// The window under the injected clock (`deps.now`, here the fixed
+/// instant): a marker is active until exactly `auth_cooldown_min * 60`
+/// seconds have passed, and clear from then on. A non-numeric window is
+/// never active (bash's `find` fails).
+#[test]
+fn cooldown_window_on_injected_clock() {
+    let now = SystemTime::from(fixed_now());
+    for (cfg, age, active) in [
+        ("auth_cooldown_min=5\n", 5 * 60 - 1, true),
+        ("auth_cooldown_min=5\n", 5 * 60, false),
+        ("", 30 * 60 - 1, true),
+        ("", 30 * 60, false),
+        ("auth_cooldown_min=abc\n", 0, false),
+    ] {
+        let (fx, cfg) = fixture(&format!("{RUNNER}{cfg}"));
+        job(&fx, "w.md", &monitor(""));
+        let marker = fx.tasks().join(".auth-cooldown-fake");
+        std::fs::write(&marker, "").unwrap();
+        set_mtime(&marker, now - Duration::from_secs(age));
+        let (side, _) = rust_side(&fx, &cfg, &Inv::dry_run());
+        assert_eq!(
+            side.stdout.contains("is in auth cooldown"),
+            active,
+            "{cfg:?} age {age}: {}",
+            side.stdout
+        );
+    }
 }

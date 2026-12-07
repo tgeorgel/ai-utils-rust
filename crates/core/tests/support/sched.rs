@@ -345,6 +345,30 @@ pub fn inherited_path(fx: &Fixture) -> std::ffi::OsString {
     p
 }
 
+/// Sets `path`'s mtime.
+pub fn set_mtime(path: &Path, t: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+/// A marker age both clocks agree on: bash's `find -mmin` reads the wall
+/// clock, the Rust side the fixed instant. `secs` before the earlier of
+/// the two is lapsed for both once `secs` exceeds the window.
+pub fn lapsed_mtime(secs: u64) -> std::time::SystemTime {
+    let fixed = std::time::SystemTime::from(fixed_now());
+    std::time::SystemTime::now().min(fixed) - std::time::Duration::from_secs(secs)
+}
+
+/// The later of the two clocks: a marker active for both (a future one is
+/// active too).
+pub fn fresh_mtime() -> std::time::SystemTime {
+    std::time::SystemTime::now().max(std::time::SystemTime::from(fixed_now()))
+}
+
 pub fn assert_inbox_absent(side: &Side) {
     assert!(!side.dirs.iter().any(|d| d == "inbox"), "{:?}", side.dirs);
     assert!(!side.tree.keys().any(|k| k.starts_with("inbox")));

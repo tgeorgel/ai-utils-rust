@@ -148,8 +148,9 @@ fn is_space(b: u8) -> bool {
 
 /// `cooldown_active <runner>` (l.188): the marker is a regular file
 /// modified less than `auth_cooldown_min` minutes before `now` (a marker
-/// dated in the future is active). `find -mmin -N` reads the wall clock,
-/// not `date`, so `now` is the wall clock too. A window that is not a
+/// dated in the future is active). `now` is the injected clock
+/// (`deps.now`): bash's `find -mmin -N` reads the wall clock, which is what
+/// `deps.now` is in production. A window that is not a
 /// plain number makes `find` fail, so nothing is active; this is why
 /// `picker::runner_available`, which falls back to 30, is not reused.
 fn cooldown_active(ctx: &Ctx, runner: &str, now: SystemTime) -> bool {
@@ -270,7 +271,7 @@ pub fn dispatch(
 ) -> DispatchStatus {
     let slug = job.slug.as_str();
     let runner = job.runner.as_str();
-    if cooldown_active(ctx, runner, SystemTime::now()) {
+    if cooldown_active(ctx, runner, SystemTime::from((deps.now)())) {
         log(
             out,
             &format!(

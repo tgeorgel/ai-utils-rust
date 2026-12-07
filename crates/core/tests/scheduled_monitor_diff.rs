@@ -7,18 +7,18 @@
 //! runner and `PATH`), the mails (bytes), every file and directory under
 //! `tasks/` and every file of the journal directory must be equal.
 //!
-//! The cooldown marker is aged against the wall clock on both sides: bash
-//! reads it with `find -mmin`, which does not go through the `date` shim.
+//! The cooldown marker is dated so both clocks agree: bash reads it with
+//! `find -mmin` against the wall clock, Rust against the injected instant
+//! (`support::sched::{fresh_mtime, lapsed_mtime}`).
 #[macro_use]
 mod support;
 
 use pretty_assertions::assert_eq;
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, SystemTime};
 use support::launcher::Fixture;
 use support::sched::{
-    Inv, MAILER, Side, assert_inbox_absent, bash_side, fixture, job, rust_side, script_provider,
-    serial,
+    Inv, MAILER, Side, assert_inbox_absent, bash_side, fixture, fresh_mtime, job, lapsed_mtime,
+    rust_side, script_provider, serial, set_mtime,
 };
 
 const DAY: &str = "2026-12-06";
@@ -81,12 +81,13 @@ fn project(fx: &Fixture) {
 }
 
 fn age(path: &std::path::Path, secs: u64) {
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_modified(SystemTime::now() - Duration::from_secs(secs))
-        .unwrap();
+    set_mtime(path, lapsed_mtime(secs));
+}
+
+/// A marker active on both sides.
+fn fresh(fx: &Fixture, rel: &str) {
+    put(fx, rel, "");
+    set_mtime(&fx.tasks().join(rel), fresh_mtime());
 }
 
 fn failing_mailer(fx: &Fixture, script: &str) {
@@ -341,7 +342,7 @@ fn monitor_matches_bash() {
         MAIL,
         &|fx| {
             plain(fx);
-            put(fx, ".auth-cooldown-fake", "");
+            fresh(fx, ".auth-cooldown-fake");
         },
         &[Inv::force(), Inv::dry_run()],
     );
@@ -572,7 +573,7 @@ fn monitor_matches_bash() {
     // pausing only that runner.
     let s = one("two runners one paused", MAIL, &|fx| {
         script_provider(fx, "beta");
-        put(fx, ".auth-cooldown-fake", "");
+        fresh(fx, ".auth-cooldown-fake");
         job(
             fx,
             "a-tpl.md",
