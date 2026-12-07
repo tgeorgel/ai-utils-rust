@@ -164,6 +164,9 @@ pub struct Inv {
     /// Stderr is a terminal (bash runs under `script`).
     pub tty: bool,
     pub zone: Zone,
+    /// The Rust side's clock; `None` is the real one (bash's `find -mmin`
+    /// reads it).
+    pub now: Option<DateTime<FixedOffset>>,
 }
 
 impl Inv {
@@ -175,6 +178,7 @@ impl Inv {
             stdin: None,
             tty: false,
             zone: UTC,
+            now: None,
         }
     }
     pub fn ask(agent: &str, words: &[&str]) -> Inv {
@@ -196,6 +200,10 @@ impl Inv {
     }
     pub fn tty(mut self) -> Inv {
         self.tty = true;
+        self
+    }
+    pub fn now(mut self, t: DateTime<FixedOffset>) -> Inv {
+        self.now = Some(t);
         self
     }
     pub fn zone(mut self, z: Zone) -> Inv {
@@ -380,16 +388,29 @@ pub fn bash_side(ax: &Ax, inv: &Inv) -> Side {
 }
 
 /// `ask::run` on the same invocation, with `local_time` at the zone's
-/// offset and the default agents root `<root>/app/agents` (bash's
-/// `$SCRIPT_DIR/agents`).
+/// offset, the invocation's clock, and the default agents root
+/// `<root>/app/agents` (bash's `$SCRIPT_DIR/agents`).
 pub fn rust_side(ax: &Ax, inv: &Inv) -> Side {
+    rust_side_counting(ax, inv).0
+}
+
+/// `rust_side`, and how many times `ask::run` read stdin.
+pub fn rust_side_counting(ax: &Ax, inv: &Inv) -> (Side, usize) {
     let ctx = ax.ctx();
     let question = inv.words.join(" ");
+    let reads = std::cell::Cell::new(0);
+    let read = || -> std::io::Result<Vec<u8>> {
+        reads.set(reads.get() + 1);
+        Ok(inv.stdin.clone().unwrap_or_default())
+    };
     let args = AskArgs {
         agent: inv.agent.as_deref(),
         question: &question,
         context_only: inv.context,
-        stdin: inv.stdin.as_deref(),
+        stdin: inv
+            .stdin
+            .as_ref()
+            .map(|_| &read as &dyn Fn() -> std::io::Result<Vec<u8>>),
     };
     let east = inv.zone.east_secs;
     let local_time = move |e: i64| -> DateTime<FixedOffset> {
@@ -397,13 +418,16 @@ pub fn rust_side(ax: &Ax, inv: &Inv) -> Side {
             .expect("epoch in range")
             .with_timezone(&FixedOffset::east_opt(east).unwrap())
     };
+    let fixed = inv.now;
+    let now = move || fixed.unwrap_or_else(|| chrono::Utc::now().fixed_offset());
     let default_root = ax.root().join("app/agents");
     let deps = AskDeps {
         default_agents_root: &default_root,
         local_time: &local_time,
         stderr_tty: inv.tty,
+        now: &now,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let rc = run(&ctx, &args, &deps, &mut out, &mut err);
-    side(ax, &out, &err, i32::from(rc))
+    (side(ax, &out, &err, i32::from(rc)), reads.get())
 }

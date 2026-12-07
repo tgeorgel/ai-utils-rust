@@ -7,7 +7,9 @@ mod support;
 
 use ai_core::ask::{USAGE, prompt};
 use std::process::Command;
-use support::ask::{Ax, BASE, Inv, assert_untouched, rust_side, shell_tree};
+use std::time::SystemTime;
+use support::ask::{Ax, BASE, Inv, assert_untouched, rust_side, rust_side_counting, shell_tree};
+use support::sched::fixed_now;
 
 fn fixture() -> Ax {
     let ax = Ax::new(BASE);
@@ -148,13 +150,22 @@ fn failures_exit_1_write_nothing() {
     assert_eq!(s.out(), "");
 }
 
+/// The cooldown is judged against the injected clock: a marker stamped at
+/// a fixed instant pauses the runner 29 minutes later (30 configured),
+/// not 31 minutes later.
 #[test]
 fn cooldown_runner_not_called() {
     let ax = fixture();
-    ax.put("tasks/.auth-cooldown-stub", "");
-    let s = assert_untouched(&ax, "cooldown", || {
-        rust_side(&ax, &Inv::ask("mail", &["hi"]))
-    });
+    let marker = ax.put("tasks/.auth-cooldown-stub", "");
+    let stamp = fixed_now();
+    std::fs::File::options()
+        .write(true)
+        .open(&marker)
+        .unwrap()
+        .set_modified(SystemTime::from(stamp))
+        .unwrap();
+    let inv = Inv::ask("mail", &["hi"]).now(stamp + chrono::Duration::minutes(29));
+    let s = assert_untouched(&ax, "cooldown", || rust_side(&ax, &inv));
     assert_eq!(s.status, 1, "{s:?}");
     assert!(
         s.calls.is_empty(),
@@ -164,6 +175,39 @@ fn cooldown_runner_not_called() {
         s.err(),
         "ai-ask: runner 'stub' is in auth cooldown, try again later\n"
     );
+    ax.answer(0, None, ANSWER);
+    let inv = Inv::ask("mail", &["hi"]).now(stamp + chrono::Duration::minutes(31));
+    let s = rust_side(&ax, &inv);
+    assert_eq!(s.status, 0, "{s:?}");
+    assert_eq!(
+        s.calls.len(),
+        1,
+        "a lapsed cooldown must not pause the runner"
+    );
+}
+
+/// Stdin is read only where bash runs `QUESTION=$(cat)`: never on the
+/// listing, a name refusal, a missing charter, `--context`, or a question
+/// given by argument (an open pipe would hang the CLI there).
+#[test]
+fn stdin_read_only_where_bash_reads_it() {
+    let ax = fixture();
+    ax.answer(0, None, ANSWER);
+    let piped = |inv: Inv| inv.stdin("from stdin\n");
+    for (what, inv, status) in [
+        ("listing", piped(Inv::list()), 0),
+        ("name refusal", piped(Inv::ask("A", &[])), 2),
+        ("missing charter", piped(Inv::ask("nosuch", &[])), 2),
+        ("--context", piped(Inv::context("mail")), 0),
+        ("question by argument", piped(Inv::ask("mail", &["hi"])), 0),
+    ] {
+        let (s, reads) = rust_side_counting(&ax, &inv);
+        assert_eq!(s.status, status, "{what}: {s:?}");
+        assert_eq!(reads, 0, "{what}: stdin was read");
+    }
+    ax.answer(0, None, ANSWER);
+    let (s, reads) = rust_side_counting(&ax, &piped(Inv::ask("mail", &[])));
+    assert_eq!((s.status, reads), (0, 1), "{s:?}");
 }
 
 /// `USAGE` is what bash's `usage` cuts from the script; the prompt is the

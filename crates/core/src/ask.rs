@@ -16,7 +16,7 @@ use crate::taskfile::field;
 use chrono::{DateTime, Datelike, FixedOffset, Timelike};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -55,9 +55,11 @@ pub struct AskArgs<'a> {
     pub question: &'a str,
     /// `--context`: print the context; no call.
     pub context_only: bool,
-    /// Stdin, `Some` only when it is not a terminal. Read only when
-    /// `question` is empty.
-    pub stdin: Option<&'a [u8]>,
+    /// Reads stdin to its end; `None` when stdin is a terminal. Called
+    /// only where bash runs `QUESTION=$(cat)`: a named agent whose charter
+    /// exists, an empty `question`, not `--context`. Never earlier, so an
+    /// open pipe (cron, ssh) cannot hang a path bash returns from at once.
+    pub stdin: Option<&'a dyn Fn() -> io::Result<Vec<u8>>>,
 }
 
 /// What `ai-ask` talks to besides the tree.
@@ -68,6 +70,8 @@ pub struct AskDeps<'a> {
     pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
     /// `[ -t 2 ]`: print the `asking …` line.
     pub stderr_tty: bool,
+    /// The clock the auth cooldown is judged against (`find -mmin`).
+    pub now: &'a dyn Fn() -> DateTime<FixedOffset>,
 }
 
 /// The prompt: the agent, the question, and the context as `$(ask_context)`
@@ -432,9 +436,14 @@ pub fn run(
 
     let mut question = args.question.as_bytes().to_vec();
     if question.is_empty()
-        && let Some(stdin) = args.stdin
+        && let Some(read) = args.stdin
     {
-        question = substitution(stdin, err);
+        // `$(cat)`: a failed read prints cat's line and reads as empty.
+        let bytes = read().unwrap_or_else(|e| {
+            let _ = writeln!(err, "cat: -: {}", io_text(&e));
+            Vec::new()
+        });
+        question = substitution(&bytes, err);
     }
     if blank(&question) {
         log(err, &format!("no question for '{agent}'"));
@@ -453,7 +462,7 @@ pub fn run(
         log(err, "no ask_runner or default_runner in config");
         return 1;
     }
-    if cooldown_active(ctx, &runner, SystemTime::now()) {
+    if cooldown_active(ctx, &runner, SystemTime::from((deps.now)())) {
         log(
             err,
             &format!("runner '{runner}' is in auth cooldown, try again later"),

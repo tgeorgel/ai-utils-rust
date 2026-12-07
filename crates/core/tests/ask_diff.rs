@@ -19,7 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 use support::ask::{
     Ax, BASE, Inv, PLUS_0530, Side, assert_untouched, bash_side, rust_side, shell_tree,
 };
-use support::propose::Bytes;
+use support::diff::{bash_prefix, lossy_prompts, same};
 
 type Prepare<'a> = &'a dyn Fn(&Ax);
 
@@ -28,50 +28,6 @@ fn twins(cfg: &str, prepare: Prepare) -> (Ax, Ax) {
     prepare(&b);
     prepare(&r);
     (b, r)
-}
-
-/// `<TREE>/app/ai-ask: line N: ` (bash's own diagnostics) as `ai-ask: `.
-fn bash_prefix(s: &mut Side) {
-    let text = String::from_utf8_lossy(&s.stderr.0).into_owned();
-    if !text.contains("/app/ai-ask: line ") {
-        return;
-    }
-    let re = regex::Regex::new(r"(?m)^<TREE>/app/ai-ask: line [0-9]+: ").unwrap();
-    s.stderr = Bytes(re.replace_all(&text, "ai-ask: ").into_owned().into_bytes());
-}
-
-/// Both prompts as `from_utf8_lossy` reads them; bash's must really be
-/// cut (not UTF-8) for the case to mean something.
-fn lossy_prompts(bash: &mut Side, rust: &mut Side) {
-    assert!(
-        bash.calls
-            .iter()
-            .any(|c| std::str::from_utf8(&c.prompt.0).is_err()),
-        "no cut prompt"
-    );
-    for c in bash.calls.iter_mut().chain(rust.calls.iter_mut()) {
-        c.prompt = Bytes(
-            String::from_utf8_lossy(&c.prompt.0)
-                .into_owned()
-                .into_bytes(),
-        );
-    }
-}
-
-fn same(rust: &Side, bash: &Side, what: &str) {
-    if rust == bash {
-        return;
-    }
-    let (r, b) = (format!("{rust:#?}"), format!("{bash:#?}"));
-    if r.len() + b.len() < 60_000 {
-        pretty_assertions::assert_eq!(rust, bash, "{what}");
-    }
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ask-diff-mismatch");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("rust.txt"), &r).unwrap();
-    fs::write(dir.join("bash.txt"), &b).unwrap();
-    panic!("{what}: sides differ, see {}", dir.display());
 }
 
 /// Runs `invs` in order on both twins; every pair must be equal, and no
@@ -84,12 +40,12 @@ fn compare_with(name: &str, cfg: &str, prepare: Prepare, invs: &[Inv], lossy: bo
         .map(|(i, inv)| {
             let what = format!("{name} #{i} {inv:?}");
             let mut bash = assert_untouched(&bx, &what, || bash_side(&bx, inv));
-            bash_prefix(&mut bash);
+            bash_prefix(&mut bash.stderr, "ai-ask");
             let mut rust = assert_untouched(&rx, &what, || rust_side(&rx, inv));
             if lossy {
-                lossy_prompts(&mut bash, &mut rust);
+                lossy_prompts(&mut bash.calls, &mut rust.calls);
             }
-            same(&rust, &bash, &what);
+            same(&rust, &bash, &what, "ask-diff-mismatch");
             rust
         })
         .collect()
@@ -537,6 +493,39 @@ fn ask_nonroot_matches_bash() {
     // --context stops at the unreadable ledger; the prompt goes on.
     assert_eq!(sides[0].status, 1, "{:?}", sides[0]);
     assert_eq!(sides[1].status, 0, "{:?}", sides[1]);
-    eprintln!("measured stderr (context): {}", sides[0].err());
-    eprintln!("measured stderr (prompt): {}", sides[1].err());
+    let state = "<TREE>/tasks/scheduled/.state";
+    let (mem, snap) = (
+        format!("{state}/inbound.memory.md"),
+        format!("{state}/inbound.snapshot.md"),
+    );
+    assert_eq!(
+        sides[0].err(),
+        format!("ai-ask: {mem}: Permission denied\n")
+    );
+    assert!(
+        sides[0]
+            .out()
+            .ends_with("--- memory ledger (one line per conclusive run, oldest first) ---\n"),
+        "{}",
+        sides[0].out()
+    );
+    let unreadable = |f: &str| {
+        format!(
+            "ai-ask: {f}: Permission denied\nhead: cannot open '{f}' for reading: Permission denied\nai-ask: [: : integer expression expected\n"
+        )
+    };
+    assert_eq!(
+        sides[1].err(),
+        format!(
+            "{}{}grep: {mem}: Permission denied\n",
+            unreadable(&mem),
+            unreadable(&snap)
+        )
+    );
+    let p = String::from_utf8_lossy(&sides[1].calls[0].prompt.0).into_owned();
+    assert!(
+        p.contains("\n[truncated: 100000 of 0 bytes shown]\n"),
+        "{p}"
+    );
+    assert!(p.contains("\n[truncated: 4000 of 0 bytes shown]\n"), "{p}");
 }

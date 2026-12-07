@@ -14,6 +14,7 @@ mod support;
 
 use ai_core::propose::Mode;
 use std::fs;
+use support::diff::{bash_prefix, lossy_prompts, same};
 use support::propose::{ANSWER, Bytes, Px, Side, bash_side, rust_side, shell_tree};
 
 type Prepare<'a> = &'a dyn Fn(&Px);
@@ -45,55 +46,6 @@ fn mask_traceback(s: &mut Side) {
     s.stderr = Bytes(out.into_bytes());
 }
 
-/// `assert_eq!`, but a large mismatch is written to two files instead of
-/// diffed in memory (a character diff of 60 KB prompts exhausts memory).
-fn same(rust: &Side, bash: &Side, what: &str) {
-    if rust == bash {
-        return;
-    }
-    let (r, b) = (format!("{rust:#?}"), format!("{bash:#?}"));
-    if r.len() + b.len() < 40_000 {
-        pretty_assertions::assert_eq!(rust, bash, "{what}");
-    }
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/propose-diff-mismatch");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("rust.txt"), &r).unwrap();
-    fs::write(dir.join("bash.txt"), &b).unwrap();
-    panic!("{what}: sides differ, see {}", dir.display());
-}
-
-/// Runs `invs` in order on both twins; every pair must be equal. Returns
-/// the Rust sides.
-/// Bash's own diagnostics name the script and line
-/// (`<TREE>/app/ai-propose: line 310: …`); Rust prints `ai-propose: …`.
-/// The departure is in that prefix only.
-fn bash_prefix(s: &mut Side) {
-    let text = String::from_utf8_lossy(&s.stderr.0).into_owned();
-    let re = regex::Regex::new(r"(?m)^<TREE>/app/ai-propose: line [0-9]+: ").unwrap();
-    s.stderr = Bytes(
-        re.replace_all(&text, "ai-propose: ")
-            .into_owned()
-            .into_bytes(),
-    );
-}
-
-/// The prompt reaches the provider as a `String`: a byte cut through a
-/// character is U+FFFD there (the lossy-prompt family, recorded). Bash's
-/// prompt must really be cut (not UTF-8) for the case to mean something.
-fn lossy_prompts(bash: &mut Side, rust: &mut Side) {
-    for c in &bash.calls {
-        assert!(std::str::from_utf8(&c.prompt.0).is_err(), "no cut prompt");
-    }
-    for c in bash.calls.iter_mut().chain(rust.calls.iter_mut()) {
-        c.prompt = Bytes(
-            String::from_utf8_lossy(&c.prompt.0)
-                .into_owned()
-                .into_bytes(),
-        );
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Masks {
     None,
@@ -101,6 +53,8 @@ enum Masks {
     LossyPrompt,
 }
 
+/// Runs `invs` in order on both twins; every pair must be equal. Returns
+/// the Rust sides.
 fn compare_with(
     name: &str,
     extra: &str,
@@ -114,7 +68,7 @@ fn compare_with(
         .enumerate()
         .map(|(i, (mode, slug))| {
             let mut bash = bash_side(&bx, *mode, slug);
-            bash_prefix(&mut bash);
+            bash_prefix(&mut bash.stderr, "ai-propose");
             let mut rust = rust_side(&rx, *mode, slug);
             match masks {
                 Masks::None => {}
@@ -122,9 +76,14 @@ fn compare_with(
                     mask_traceback(&mut bash);
                     mask_traceback(&mut rust);
                 }
-                Masks::LossyPrompt => lossy_prompts(&mut bash, &mut rust),
+                Masks::LossyPrompt => lossy_prompts(&mut bash.calls, &mut rust.calls),
             }
-            same(&rust, &bash, &format!("{name} #{i} {mode:?} {slug}"));
+            same(
+                &rust,
+                &bash,
+                &format!("{name} #{i} {mode:?} {slug}"),
+                "propose-diff-mismatch",
+            );
             rust
         })
         .collect()
@@ -485,7 +444,7 @@ fn propose_nonroot_matches_bash() {
         b.stderr = Bytes(Vec::new());
         r.stderr = Bytes(Vec::new());
         // The tree was read with the modes still set; compare as read.
-        same(&r, &b, name);
+        same(&r, &b, name, "propose-diff-mismatch");
     }
 }
 
@@ -752,7 +711,7 @@ fn apply_refuses_changed_files_like_bash() {
         // A deleted target is a Python FileNotFoundError (widened Ruling 1).
         mask_traceback(&mut b);
         mask_traceback(&mut r);
-        same(&r, &b, &format!("{name}: apply"));
+        same(&r, &b, &format!("{name}: apply"), "propose-diff-mismatch");
         assert_eq!(r.status, 1, "{name}");
         assert!(rx.path("review/2026-11-06_first.proposal.json").exists());
     }
