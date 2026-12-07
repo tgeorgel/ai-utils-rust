@@ -190,7 +190,7 @@ fn abort_status(err: &mut dyn Write, message: String, status: u8) -> RunOutcome 
 }
 
 /// An io error without Rust's ` (os error N)` suffix, like a tool prints it.
-fn io_text(e: &io::Error) -> String {
+pub(crate) fn io_text(e: &io::Error) -> String {
     let s = e.to_string();
     match s.rfind(" (os error ") {
         Some(i) => s[..i].to_owned(),
@@ -204,7 +204,7 @@ fn abort_io(err: &mut dyn Write, path: &Path, e: &io::Error) -> RunOutcome {
 }
 
 /// `realpath -m`: the path resolved as far as it exists.
-fn realpath_m(p: &Path) -> PathBuf {
+pub(crate) fn realpath_m(p: &Path) -> PathBuf {
     if let Ok(r) = std::fs::canonicalize(p) {
         return r;
     }
@@ -216,7 +216,7 @@ fn realpath_m(p: &Path) -> PathBuf {
 
 /// `touch`: created when missing, its mtime set to now. An existing
 /// directory is touched too.
-fn touch(path: &Path) -> io::Result<()> {
+pub(crate) fn touch(path: &Path) -> io::Result<()> {
     let file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -230,7 +230,7 @@ fn touch(path: &Path) -> io::Result<()> {
 }
 
 /// `mv src dest`: into `dest` when it is a directory.
-fn mv(src: &Path, dest: &Path) -> io::Result<()> {
+pub(crate) fn mv(src: &Path, dest: &Path) -> io::Result<()> {
     match (dest.is_dir(), src.file_name()) {
         (true, Some(name)) => claim_move(src, &dest.join(name)),
         _ => claim_move(src, dest),

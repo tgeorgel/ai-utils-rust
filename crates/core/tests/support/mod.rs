@@ -14,6 +14,7 @@ macro_rules! bashref_test {
 
 pub mod bashref;
 pub mod brief;
+pub mod briefrun;
 pub mod eval;
 pub mod g0;
 pub mod gitrepo;
