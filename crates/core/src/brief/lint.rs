@@ -9,7 +9,9 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use regex::bytes::{Regex, RegexBuilder};
+use regex::bytes::Regex;
+
+use super::text::{ere, from_last_grep, is_space, records};
 
 const WARN_ASSERTED: &str = "  - asserted integer: re-derive it with a command, or assert the invariant and report the number instead.\n    ";
 const WARN_MULTI: &str = "  - multi-match in one file: confirm that file owns every match, else name each file and assert one each.\n    ";
@@ -17,15 +19,6 @@ const WARN_GIT_STATE: &str = "  - git working-tree state: forbidden in every for
 const WARN_PHRASE: &str = "  - phrase grep on extracted text: pdftotext hard-wraps its output, so a phrase that renders correctly in the document is still split across two lines and the grep fails for every correct run. Join the extraction first, for example by piping through tr with a newline argument, or grep a single word that cannot wrap.\n    ";
 
 const SECTION_HEAD: &str = "\n## Criteria Warnings\n\nWritten by ai-brief's lint, for the human reviewing this batch. Each line\nis a criterion shape that has produced an unsatisfiable check before. None\nof them is automatically wrong; check each before promoting this task.\n\n";
-
-/// A `grep -E` (or `grep -iE` when `fold`) pattern on bytes, C locale.
-fn ere(pattern: &str, fold: bool) -> Regex {
-    RegexBuilder::new(pattern)
-        .unicode(false)
-        .case_insensitive(fold)
-        .build()
-        .expect("lint pattern compiles")
-}
 
 /// `grep -qiE "(returns|…)[[:space:]]+.?\`?[0-9]+"`: the backtick is literal
 /// (escaped inside a double-quoted bash string).
@@ -64,22 +57,8 @@ static SPACED_QUOTE: LazyLock<Regex> =
 static COUNTING_GREP: LazyLock<Regex> = LazyLock::new(|| ere(r"grep -c[^`]*'[^']+'", false));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| ere(r"'[^']+'", false));
 
-/// `[[:space:]]` in the C locale: space and 0x09 to 0x0D.
-fn is_space(b: u8) -> bool {
-    b == b' ' || (0x09..=0x0d).contains(&b)
-}
-
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
-}
-
-/// awk records: lines split on `\n`, no empty record after a final newline.
-fn records(content: &[u8]) -> Vec<&[u8]> {
-    let mut v: Vec<&[u8]> = content.split(|&b| b == b'\n').collect();
-    if content.is_empty() || content.ends_with(b"\n") {
-        v.pop();
-    }
-    v
 }
 
 /// `$(…)` around the printed records: NUL bytes dropped, trailing newlines
@@ -141,21 +120,6 @@ fn fenced_tasks(content: &[u8]) -> Vec<u8> {
         }
     }
     substitution(lines)
-}
-
-/// `sed 's/.*|[[:space:]]*grep/grep/'`: from the last `|`, optional
-/// whitespace and `grep` onwards (BRE: the `|` is literal, no `\b`).
-fn from_last_grep(line: &[u8]) -> Vec<u8> {
-    for (i, _) in line.iter().enumerate().rev().filter(|(_, b)| **b == b'|') {
-        let mut j = i + 1;
-        while j < line.len() && is_space(line[j]) {
-            j += 1;
-        }
-        if line[j..].starts_with(b"grep") {
-            return line[j..].to_vec();
-        }
-    }
-    line.to_vec()
 }
 
 fn warn(out: &mut Vec<u8>, head: &str, line: &[u8]) {
