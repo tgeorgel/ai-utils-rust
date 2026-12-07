@@ -97,7 +97,7 @@ xterm.js + fit addon.
 | Typing a command (`cd /tmp && ls`), output back | observed (Chrome, xterm.js) | measured (scripted websocket client) | works |
 | Ctrl-C interrupts the foreground job | observed (Chrome) + measured (`sleep 20`, `^C`, `$?` = 130) | measured (`$?` = 130) | works |
 | Resize | measured (client: `stty size` → `20 50`, then `40 120`); xterm fit at load gave 138 cols | measured (`20 50`, `40 120`) | works. Resizing the Chrome window from the automation did not change the viewport, so the live window-resize path in the browser is **not verified** |
-| In a Tauri window | measured (Task 5 beacon) | measured (Task 5 beacon, xvfb) | runs bash; manual typing/resize there not verified |
+| In a Tauri window | measured (Task 5 beacon); observed by hand (typing, `ls`, `cd`, Ctrl-C on `sleep 100`, live resize: `stty size` 29 93 → 45 121) | measured (Task 5 beacon, xvfb) | works on macOS. The shell is `bash -l` (hardcoded), not the user's login shell: the real app must start `$SHELL` |
 
 Adjust for the spec: the server gets a second listener (or the PTY bridge
 lives in the Reverb-side process); one origin for the page and two ports for
@@ -119,13 +119,13 @@ so the webviews are checked without screenshots.
 | Bundles build | observed: `.app` 55 MB | observed: `.deb` 22 MB, `.AppImage` 102 MB (Docker, arm64) | yes |
 | Chat page in the Tauri webview, Echo connected | measured by beacon: WebKit UA, `echo=connected`, `messages=1` | measured by beacon under `xvfb-run` (WebKitGTK): same | yes |
 | Live events reach the Tauri webview | measured: `spike:emit` → beacon `messages` 2, 3, 4 | measured: → 3, 4 | yes |
-| Terminal page in the Tauri webview runs bash | measured: the page typed `echo BEACON-$((6*7))`, saw `BEACON-42`, xterm 93×29 | measured: same, 98×31 | yes. Typing by hand and live window resize in Tauri **not verified** |
+| Terminal page in the Tauri webview runs bash | measured: the page typed `echo BEACON-$((6*7))`, saw `BEACON-42`, xterm 93×29; typing by hand and live window resize observed | measured: same, 98×31 | yes on macOS; by hand on Linux **not verified** |
 | `.env` in `bundle.resources` | **dropped** from the `.app` (`Resources/app/` has `public/`, `resources/` only) | present in the `.deb` | adjust: don't ship `.env`; pass settings as env vars (done here, works) |
 | Run launched from the app survives quitting it | observed: AppleScript `quit` → shell and sidecars gone, run events 33 → 39 afterwards | not verified | yes on macOS |
 | Normal quit kills the children | observed (`sidecars killed`, no `spike` process left) | not verified | yes |
 | Children on **SIGTERM** to the shell (captured PIDs) | observed: shell gone, sidecar **orphaned** (ppid 1) | observed: shell gone, server, `reverb:start`, `spike:pty` all **orphaned** | adjust: `RunEvent::Exit` does not run on a signal; children must die with their parent (Linux `PR_SET_PDEATHSIG`; macOS: watch the parent / a pipe EOF) and the shell should handle SIGTERM |
 | Same run id launched twice | observed: two `spike:exec tauri-run` processes, the second replaced the socket | not verified | adjust: unique run ids; `launch` refuses a live id |
-| Native notification | `show()` returned `Ok(())`; on screen **not verified** | `Ok(())` under xvfb, **not verified** | needs a human look |
+| Native notification | observed on screen ("Server ready" in Notification Centre, app name and icon) | `Ok(())` under xvfb, **not verified** | needs a human look |
 
 On the first build's first load the webview's asset requests were logged as
 `499` (client closed) yet the page ran (its button sent `/launch`); not seen
@@ -144,7 +144,7 @@ again with the beacon build, not investigated.
 | §5.2 detached runs + control socket | **holds** (macOS + Linux), with **adjust**: name sockets by a short run id, not `run/<task>.sock` (104-byte path limit on macOS), and refuse a second launch of a live id |
 | §5.3 live events over Reverb, AI Elements without the AI SDK runtime | **holds**: Chrome and the Tauri WebKit view on macOS, the Tauri WebKitGTK view on Linux (xvfb). **Adjust**: Reverb is documented as local-development only, binds `0.0.0.0` by default and is a second process to supervise; the spec should name it as a supervised loopback-only child of the app |
 | §5.5 AI Elements | **holds** (type-only imports from `ai`); the `ai-elements` CLI misplaces files into the Rust `src/` — move them |
-| §5.5 PTY terminal | **holds** for bash over websocket (typing, Ctrl-C, resize) on macOS + Linux; **adjust**: Laravel Rust has no raw websocket routes, so the PTY bridge is a separate `tokio-tungstenite` listener (loopback, Origin check). Runs in the Tauri window on both OSes (beacon); manual typing/resize there not verified |
+| §5.5 PTY terminal | **holds** for bash over websocket (typing, Ctrl-C, resize) on macOS + Linux; **adjust**: Laravel Rust has no raw websocket routes, so the PTY bridge is a separate `tokio-tungstenite` listener (loopback, Origin check). Runs in the Tauri window on both OSes (beacon); typing and resize by hand observed on macOS; **adjust**: start the user's `$SHELL`, not `bash` |
 | §6 Tauri bundling | **holds** for building `.app`, `.deb`, `.AppImage` and running the server as a sidecar; **adjust**: do not ship `.env` as a resource (dropped from the `.app`), pass settings as env vars (done, works); make the children die with the shell on signals (all orphaned on SIGTERM, both OSes) |
 
 Not tested by this spike (not in its plan): the Laravel scheduler running inside the server (§5.2).
