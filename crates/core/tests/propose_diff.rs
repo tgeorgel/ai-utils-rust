@@ -65,6 +65,19 @@ fn same(rust: &Side, bash: &Side, what: &str) {
 
 /// Runs `invs` in order on both twins; every pair must be equal. Returns
 /// the Rust sides.
+/// Bash's own diagnostics name the script and line
+/// (`<TREE>/app/ai-propose: line 310: …`); Rust prints `ai-propose: …`.
+/// The departure is in that prefix only.
+fn bash_prefix(s: &mut Side) {
+    let text = String::from_utf8_lossy(&s.stderr.0).into_owned();
+    let re = regex::Regex::new(r"(?m)^<TREE>/app/ai-propose: line [0-9]+: ").unwrap();
+    s.stderr = Bytes(
+        re.replace_all(&text, "ai-propose: ")
+            .into_owned()
+            .into_bytes(),
+    );
+}
+
 /// The prompt reaches the provider as a `String`: a byte cut through a
 /// character is U+FFFD there (the lossy-prompt family, recorded). Bash's
 /// prompt must really be cut (not UTF-8) for the case to mean something.
@@ -101,6 +114,7 @@ fn compare_with(
         .enumerate()
         .map(|(i, (mode, slug))| {
             let mut bash = bash_side(&bx, *mode, slug);
+            bash_prefix(&mut bash);
             let mut rust = rust_side(&rx, *mode, slug);
             match masks {
                 Masks::None => {}
@@ -135,7 +149,7 @@ fn shell_with(answers: &'static [(i32, &'static str)]) -> impl Fn(&Px) {
 }
 
 #[test]
-fn shell_sequence_matches_bash() {
+fn propose_matches_bash() {
     bashref_test!();
     let sides = compare(
         "draft, apply, redraft, context",
@@ -283,6 +297,7 @@ fn timeout_and_model_match_bash() {
         ("00", "0"),
         ("007", "420"),
         ("3", "180"),
+        ("010", "480"),
         ("abc", "600"),
         ("1x", "600"),
     ] {
@@ -311,6 +326,167 @@ fn timeout_and_model_match_bash() {
     );
     assert_eq!(sides[1].calls[0].args[0], "stub-large");
     assert_eq!(sides[1].calls[1].args[0], "dflt");
+}
+
+/// `08` is not octal: bash's arithmetic fails, `ai_run` never runs, and
+/// the empty captures read as an empty answer (exit 1).
+#[test]
+fn invalid_octal_timeout_matches_bash() {
+    bashref_test!();
+    let sides = compare(
+        "propose_timeout_min=08",
+        "propose_timeout_min=08\n",
+        &shell_with(&[(0, ANSWER)]),
+        &[draft("first")],
+    );
+    assert_eq!(sides[0].status, 1);
+    assert!(sides[0].calls.is_empty());
+    assert!(sides[0].err().contains("08: value too great for base"));
+    assert!(
+        sides[0]
+            .err()
+            .ends_with("empty answer (exit 1), no proposal for 2026-11-06_first\n")
+    );
+}
+
+/// A NUL in the task is dropped by `$(context)` with bash's warning; a
+/// `## Brief` line that is not UTF-8 is compared as bytes.
+#[test]
+fn nul_and_byte_briefs_match_bash() {
+    bashref_test!();
+    let sides = compare(
+        "NUL in the task",
+        "",
+        &|px: &Px| {
+            shell_tree(px);
+            px.respond(1, 0, None, ANSWER);
+            let mut t = px.read("review/2026-11-06_first.md");
+            t.extend_from_slice(b"\nnul\x00here\n");
+            px.put("review/2026-11-06_first.md", &t);
+        },
+        &[(Mode::Context, "first"), draft("first")],
+    );
+    assert!(sides[0].err().contains("ignored null byte"));
+    let sides = compare(
+        "byte briefs",
+        "",
+        &|px: &Px| {
+            shell_tree(px);
+            px.put("review/2026-11-06_first.md", b"## Brief\n\xff\n");
+            px.put("inbox/2026-11-06_a.md", b"## Brief\n \xff\t\n");
+            px.put("inbox/2026-11-06_b.md", b"## Brief\n\xfe\n");
+            px.put("inbox/2026-11-06_c.md", "## Brief\n\u{fffd}\n");
+        },
+        &[(Mode::Context, "first")],
+    );
+    let heads: Vec<String> = sides[0]
+        .out()
+        .lines()
+        .filter(|l| l.starts_with("=== PENDING"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(heads.len(), 1, "{heads:?}");
+    assert!(heads[0].contains("2026-11-06_a.md"));
+}
+
+/// Review Focus, hostile targets: two pending tasks with one basename in
+/// `backlog-for-review/` and `inbox/`, and a sibling sharing the review
+/// task's own basename. The later path in the files list wins.
+#[test]
+fn duplicate_basenames_match_bash() {
+    bashref_test!();
+    let sides = compare(
+        "duplicate basenames",
+        "",
+        &|px: &Px| {
+            shell_tree(px);
+            let b = support::propose::brief(px);
+            for rel in [
+                "backlog-for-review/2026-11-06_dup.md",
+                "inbox/2026-11-06_dup.md",
+            ] {
+                px.put(rel, format!("## Brief\n{b}\n\n## Tasks\n- dup step\n"));
+            }
+            px.put(
+                "inbox/2026-11-06_first.md",
+                format!("## Brief\n{b}\n\n## Tasks\n- twin step\n"),
+            );
+            px.respond(
+                1,
+                0,
+                None,
+                "===CAUSE===\ncategory: bad-criterion\nx\n\
+                 ===EDIT 2026-11-06_dup.md===\n---OLD---\n- dup step\n---NEW---\n- fixed step\n===END EDIT===\n\
+                 ===EDIT 2026-11-06_first.md===\n---OLD---\n- dup line\n- dup line\n---NEW---\n- one line\n===END EDIT===\n\
+                 ===EDIT 2026-11-06_first.md===\n---OLD---\n- twin step\n---NEW---\n- twin fixed\n===END EDIT===\n\
+                 ===EDIT  2026-11-06_dup.md  ===\n---OLD---\n- nothing\n---NEW---\n- x\n===END EDIT===\n\
+                 ===EDIT ===\n---OLD---\nx\n---NEW---\ny\n===END EDIT===\n===END===\n",
+            );
+        },
+        &[draft("first"), (Mode::Apply, "first")],
+    );
+    assert_eq!(sides[1].status, 0, "{:?}", sides[1]);
+    let tree = &sides[1].tree;
+    let has = |k: &str, t: &str| String::from_utf8_lossy(&tree[k].0.0).contains(t);
+    assert!(has("inbox/2026-11-06_dup.md", "- fixed step"));
+    assert!(has("backlog-for-review/2026-11-06_dup.md", "- dup step"));
+    assert!(has("inbox/2026-11-06_first.md", "- twin fixed"));
+    assert!(has("review/2026-11-06_first.md", "- dup line\n- dup line"));
+}
+
+/// Cases only an ordinary user can hit (root ignores modes): an unreadable
+/// report and an unreadable task under `--context`, and an orphan that
+/// cannot be removed. stdout, status, calls and the tree are compared;
+/// stderr is bash's tool messages against Rust's one line (both non-empty).
+#[test]
+fn propose_nonroot_matches_bash() {
+    bashref_test!();
+    if support::sched::is_root() {
+        eprintln!("skipped: running as root, modes are ignored");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let chmod = |px: &Px, rel: &str, m: u32| {
+        fs::set_permissions(px.path(rel), fs::Permissions::from_mode(m)).unwrap();
+    };
+    type Case = (&'static str, &'static str, Mode, u32);
+    let cases: [Case; 3] = [
+        (
+            "unreadable report",
+            "done/2026-11-08_2026-11-06_first.md",
+            Mode::Context,
+            0,
+        ),
+        (
+            "unreadable task",
+            "review/2026-11-06_first.md",
+            Mode::Context,
+            0,
+        ),
+        ("orphan not removable", "review", Mode::Draft, 0o555),
+    ];
+    for (name, rel, mode, m) in cases {
+        let prepare = |px: &Px| {
+            shell_tree(px);
+            px.respond(1, 0, None, ANSWER);
+            px.put("done/2026-11-08_2026-11-06_first.md", "report\n");
+            px.put("review/gone.proposal", "x\n");
+            chmod(px, rel, m);
+        };
+        let (bx, rx) = twins("", &prepare);
+        let mut b = bash_side(&bx, mode, "first");
+        let mut r = rust_side(&rx, mode, "first");
+        for px in [&bx, &rx] {
+            chmod(px, rel, 0o644);
+            chmod(px, "review", 0o755);
+        }
+        assert!(!b.stderr.0.is_empty() && !r.stderr.0.is_empty(), "{name}");
+        eprintln!("{name}: bash stderr:\n{}rust stderr:\n{}", b.err(), r.err());
+        b.stderr = Bytes(Vec::new());
+        r.stderr = Bytes(Vec::new());
+        // The tree was read with the modes still set; compare as read.
+        same(&r, &b, name);
+    }
 }
 
 #[test]

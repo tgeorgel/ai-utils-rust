@@ -13,7 +13,7 @@ use crate::picker::providers_dir;
 use crate::providers::load_provider;
 use crate::run::io_text;
 use crate::scheduled::{concat, cooldown_active, is_space};
-use crate::taskfile::{model_from_task_file, runner_from_task_file, section_file};
+use crate::taskfile::{model_from_task_file, runner_from_task_file, section};
 use crate::unblock::{clean_slug, fnmatch};
 use chrono::{DateTime, FixedOffset};
 use std::ffi::{OsStr, OsString};
@@ -130,9 +130,15 @@ fn base(p: &Path) -> &OsStr {
 }
 
 /// `brief_of`: the first line of `## Brief` holding a non-space byte,
-/// trimmed of C-locale spaces.
+/// trimmed of C-locale spaces. Compared as bytes, as bash compares them:
+/// the file is read one char per byte (U+0000..U+00FF), so two different
+/// invalid UTF-8 lines never read as the same brief.
 fn brief_of(path: &Path) -> String {
-    section_file(path, "Brief")
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+    section(&text, "Brief")
         .split('\n')
         .find(|l| l.bytes().any(|b| !is_space(b)))
         .map(|l| l.trim_matches(|c: char| c.is_ascii() && is_space(c as u8)))
@@ -141,9 +147,18 @@ fn brief_of(path: &Path) -> String {
 }
 
 /// `capped <file> <n>`: the file, or its last `n` bytes after a
-/// `[... first K bytes cut ...]` line. Byte cuts, as `tail -c`.
-fn capped(buf: &mut Vec<u8>, path: &Path, n: usize) {
-    let bytes = fs::read(path).unwrap_or_default();
+/// `[... first K bytes cut ...]` line. Byte cuts, as `tail -c`. An
+/// unreadable file leaves `size` empty, so bash prints `-n` bytes cut and
+/// nothing after it (its three error lines become one here).
+fn capped(buf: &mut Vec<u8>, path: &Path, n: usize, err: &mut dyn Write) {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            log(err, &format!("{}: {}", path.display(), io_text(&e)));
+            buf.extend_from_slice(format!("[... first -{n} bytes cut ...]\n").as_bytes());
+            return;
+        }
+    };
     if bytes.len() <= n {
         buf.extend_from_slice(&bytes);
     } else {
@@ -159,15 +174,22 @@ fn after_underscore(name: &str) -> &str {
     name.split_once('_').map_or(name, |(_, rest)| rest)
 }
 
-/// `propose_timeout_min`, raw (what the 124 line prints), and its minutes:
-/// empty, non-digit or `0` is `10`.
-fn timeout_min(ctx: &Ctx) -> (String, u64) {
+/// `propose_timeout_min`, raw (what the 124 line prints), and its minutes
+/// as `$((PROPOSE_TIMEOUT_MIN * 60))` reads them: empty, non-digit or `0`
+/// is `10`; a leading `0` is octal, and `None` when that is not a valid
+/// octal number (bash's `value too great for base`).
+fn timeout_min(ctx: &Ctx) -> (String, Option<u64>) {
     let raw = ctx
         .cfg
         .get("propose_timeout_min")
         .filter(|v| !v.is_empty() && *v != "0" && v.bytes().all(|b| b.is_ascii_digit()))
         .unwrap_or("10");
-    (raw.to_owned(), raw.parse().unwrap_or(u64::MAX / 60))
+    let minutes = match raw.strip_prefix('0') {
+        Some(oct) if !oct.is_empty() => u64::from_str_radix(oct, 8).ok(),
+        Some(_) => Some(0),
+        None => Some(raw.parse().unwrap_or(u64::MAX / 60)),
+    };
+    (raw.to_owned(), minutes)
 }
 
 /// Clears `review/*.proposal` and `review/*.proposal.json` whose task
@@ -277,10 +299,10 @@ pub fn run(
 
     let mut context: Vec<u8> = Vec::new();
     context.extend_from_slice(format!("=== TASK FILE: {file_name} (in review/) ===\n").as_bytes());
-    capped(&mut context, &task_file, CAP_TASK);
+    capped(&mut context, &task_file, CAP_TASK, err);
     context.extend_from_slice(b"\n=== LATEST REPORT ===\n");
     match reports.last() {
-        Some(r) => capped(&mut context, r, CAP_REPORT),
+        Some(r) => capped(&mut context, r, CAP_REPORT, err),
         None => context.extend_from_slice(b"(none)\n"),
     }
     for f in &siblings {
@@ -293,10 +315,16 @@ pub fn run(
             )
             .as_bytes(),
         );
-        capped(&mut context, f, CAP_SIBLING);
+        capped(&mut context, f, CAP_SIBLING, err);
     }
     // `$(context)`: NUL bytes dropped, trailing newlines stripped.
-    context.retain(|&b| b != 0);
+    if context.contains(&0) {
+        log(
+            err,
+            "warning: command substitution: ignored null byte in input",
+        );
+        context.retain(|&b| b != 0);
+    }
     while context.last() == Some(&b'\n') {
         context.pop();
     }
@@ -335,8 +363,29 @@ pub fn run(
     }
     let (timeout_raw, minutes) = timeout_min(ctx);
     let prompt = String::from_utf8_lossy(&prompt).into_owned();
-    let timeout = Duration::from_secs(minutes.saturating_mul(60));
-    let answer = match oneshot::call(provider.as_ref(), prompt, model, timeout) {
+    let answer = match minutes {
+        // The arithmetic fails, so `ai_run` never runs and `RC` is 1; the
+        // empty captures then read as an empty answer.
+        None => {
+            log(
+                err,
+                &format!(
+                    "{timeout_raw}: value too great for base (error token is \"{timeout_raw}\")"
+                ),
+            );
+            Ok(oneshot::Oneshot {
+                rc: 1,
+                auth: false,
+                text: String::new(),
+                raw: Vec::new(),
+            })
+        }
+        Some(m) => {
+            let timeout = Duration::from_secs(m.saturating_mul(60));
+            oneshot::call(provider.as_ref(), prompt, model, timeout)
+        }
+    };
+    let answer = match answer {
         Ok(a) => a,
         Err(e) => {
             log(err, &format!("{runner}: {}", io_text(&e)));
