@@ -151,9 +151,10 @@ fn repair_budget_spent_by_first_call() {
     assert!(!side.tree.keys().any(|k| k.starts_with(".auth-cooldown")));
 }
 
-/// The review gate: nothing in `src/brief/` names `inbox` except the two
-/// printed lines that tell the human where to move tasks (`REVIEW GATE: …`
-/// here, `Result  : …` in the launcher). A mention must be on the line of
+/// The review gate: nothing in `src/brief/` names `inbox` except the four
+/// printed lines that tell the human where tasks go (`REVIEW GATE: …` here;
+/// in the launcher `Result  : …`, the usage's `Never to inbox/.`, and the
+/// fan-out's `Review gate   : …`). A mention must be on the line of
 /// one of those literals or on the next one (where `rustfmt` puts the
 /// argument of a long `writeln!`); each literal covers one mention.
 #[test]
@@ -165,9 +166,16 @@ fn brief_module_never_names_inbox() {
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         let is_anchor = |i: usize| {
-            lines
-                .get(i)
-                .is_some_and(|l| l.contains("\"REVIEW GATE: ") || l.contains("\"Result  : "))
+            lines.get(i).is_some_and(|l| {
+                [
+                    "\"REVIEW GATE: ",
+                    "\"Result  : ",
+                    "\"Review gate   : ",
+                    "Never to inbox/.\"",
+                ]
+                .iter()
+                .any(|a| l.contains(a))
+            })
         };
         let mut used = std::collections::HashSet::new();
         for (i, line) in lines.iter().enumerate() {
@@ -187,7 +195,7 @@ fn brief_module_never_names_inbox() {
             allowed += 1;
         }
     }
-    assert!(allowed <= 2, "{allowed}");
+    assert!(allowed <= 4, "{allowed}");
 }
 
 /// The repair call gets what is left of the budget: the first call took
