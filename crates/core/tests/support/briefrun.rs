@@ -159,12 +159,22 @@ pub fn calls(fx: &Fixture) -> Vec<Call> {
         .collect()
 }
 
+/// A relative path as a key: the text when it is UTF-8, else its bytes
+/// escaped (`caf\xe9`), so a raw name and its lossy rendering differ.
+fn key(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    match p.to_str() {
+        Some(s) => s.to_owned(),
+        None => p.as_os_str().as_bytes().escape_ascii().to_string(),
+    }
+}
+
 fn dirs(fx: &Fixture) -> Vec<String> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
         for e in std::fs::read_dir(dir).expect("read dir").flatten() {
             let p = e.path();
             if e.file_type().expect("file type").is_dir() {
-                out.push(p.strip_prefix(base).unwrap().to_string_lossy().into_owned());
+                out.push(key(p.strip_prefix(base).unwrap()));
                 walk(base, &p, out);
             }
         }
@@ -185,7 +195,7 @@ fn tree(fx: &Fixture) -> BTreeMap<String, String> {
             if kind.is_dir() {
                 walk(fx, &p, out);
             } else if kind.is_file() {
-                let rel = p.strip_prefix(fx.tasks()).unwrap().to_string_lossy();
+                let rel = key(p.strip_prefix(fx.tasks()).unwrap());
                 let key = super::mask(&rel, fx.root());
                 let value = match std::fs::read(&p) {
                     Ok(b) => mask_cycle(&super::mask(&String::from_utf8_lossy(&b), fx.root())),
@@ -215,21 +225,26 @@ pub fn bash_side_env(
     runner_flag: Option<&str>,
     env: &[(&str, &str)],
 ) -> Side {
-    let mut args = vec!["--run".to_owned(), path.to_string_lossy().into_owned()];
+    // The path as its bytes: a name that is not UTF-8 reaches bash intact.
+    let mut cmd = fx.command("ai-brief", &["--run"], env);
+    cmd.arg(path);
     if let Some(r) = runner_flag {
-        args.push("--runner".to_owned());
-        args.push(r.to_owned());
+        cmd.args(["--runner", r]);
     }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let log = fx.root().join("notify.txt");
     let _ = std::fs::remove_file(&log);
-    let out = output_retrying(&mut fx.command("ai-brief", &args, env));
+    let out = output_retrying(&mut cmd);
     Side {
         stdout: m(fx, &String::from_utf8_lossy(&out.stdout)),
         stderr: m(fx, &String::from_utf8_lossy(&out.stderr)),
         status: out.status.code().unwrap_or(-1),
-        notifications: std::fs::read_to_string(&log)
-            .map(|s| s.lines().map(|l| m(fx, l)).collect())
+        notifications: std::fs::read(&log)
+            .map(|b| {
+                String::from_utf8_lossy(&b)
+                    .lines()
+                    .map(|l| m(fx, l))
+                    .collect()
+            })
             .unwrap_or_default(),
         calls: calls(fx),
         tree: tree(fx),

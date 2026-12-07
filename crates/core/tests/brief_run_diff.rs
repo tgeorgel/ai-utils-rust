@@ -159,6 +159,37 @@ fn run_matches_bash() {
     let (s, _) = compare("repair_model_alias", &c);
     assert_eq!(s.calls[0].args, ["stub-large", "", "60"]);
     assert_eq!(s.calls[1].args, ["stub-large", "", "60"]);
+
+    // One task name emitted twice, with a criterion the lint warns on: the
+    // manifest names it twice, so one file, stamped once (the second stamp
+    // replaces the first), two warnings blocks, both counts at 2.
+    let twice = draft_named("- `grep -c '^Q' out.txt` returns 3", NAME)
+        .replace("## Project\ndemo\n", "## Project\ndemo\n\n")
+        .repeat(2);
+    let (s, o) = compare("repeated_name_linted", &case(vec![ok(twice)]));
+    assert_eq!(o, published(2, 2, false));
+    let file = &s.tree[&format!("backlog-for-review/{NAME}")];
+    assert_eq!(file.matches("## Runner\nfake\n").count(), 1, "{file}");
+    assert_eq!(file.matches("## Criteria Warnings\n").count(), 2, "{file}");
+    assert!(s.stdout.contains("Wrote 2 task(s) to "));
+    assert!(s.stdout.contains("All 2 task(s) stamped: ## Runner fake\n"));
+    assert!(s.stdout.contains("Criteria lint: 2 task(s) carry"));
+    assert_eq!(
+        s.tree
+            .keys()
+            .filter(|k| k.starts_with("backlog-for-review/"))
+            .count(),
+        1
+    );
+
+    // A task named `../../inbox/x.md`: reduced to `x.md` in the review
+    // queue; nothing under `inbox/`.
+    let escape = draft_named("- `test -f report.md` succeeds", "../../inbox/x.md");
+    let (s, o) = compare("traversal_name", &case(vec![ok(escape)]));
+    assert_eq!(o, published(1, 0, false));
+    assert!(s.tree.contains_key("backlog-for-review/x.md"), "{s:#?}");
+    assert!(!s.tree.keys().any(|k| k.contains("inbox")), "{s:#?}");
+    assert!(!s.dirs.iter().any(|d| d.contains("inbox")), "{s:#?}");
 }
 
 #[test]
@@ -341,6 +372,71 @@ fn run_graph_and_stamp_match_bash() {
     let (s, o) = compare("lint_two_of_three", &case(vec![ok(text)]));
     assert_eq!(o, published(3, 2, false));
     assert!(s.stdout.contains("Criteria lint: 2 task(s) carry"));
+}
+
+/// A brief whose name is not UTF-8 (`caf\xe9`): every path built from it
+/// (`.raw`, archive, restore) keeps the raw bytes, as bash does. Skipped
+/// where the filesystem refuses the name (macOS).
+#[test]
+fn non_utf8_brief_name_matches_bash() {
+    bashref_test!();
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let name = OsStr::from_bytes(b"caf\xe9.md");
+
+    // Runs `c` with its brief renamed to `name` (same directory); `None`
+    // when the filesystem refuses the name.
+    let renamed = |label: &str, c: &Case| -> Option<(Side, DecomposeOutcome)> {
+        let (bx, _, bpath) = setup(c);
+        let bnew = bpath.with_file_name(name);
+        if std::fs::rename(&bpath, &bnew).is_err() {
+            return None;
+        }
+        let bash = bash_side(&bx, &bnew, c.runner_flag);
+        let (rx, cfg, rpath) = setup(c);
+        let rnew = rpath.with_file_name(name);
+        std::fs::rename(&rpath, &rnew).unwrap();
+        let (rust, outcome) = rust_side(&rx, &cfg, &rnew, c.runner_flag);
+        assert_eq!(rust, bash, "{label}");
+        assert_inbox_absent(&rust);
+        Some((rust, outcome))
+    };
+
+    // Claimed into `run/`, the draft fails validation: back to
+    // `briefs/caf\xe9.md`, the `.raw` under the raw name.
+    let Some((s, o)) = renamed(
+        "non_utf8_rejected",
+        &case(vec![ok(draft(BAD)), ok(draft(BAD))]),
+    ) else {
+        eprintln!("skipped: filesystem refuses a non-UTF-8 name");
+        return;
+    };
+    assert_eq!(o, failed(BriefFailure::CriteriaRejected));
+    assert_eq!(s.tree[r"briefs/caf\xe9.md"], BRIEF);
+    assert!(
+        s.tree
+            .keys()
+            .any(|k| k.starts_with("run/") && k.ends_with(r"_caf\xe9.raw")),
+        "{s:#?}"
+    );
+
+    // A success archives under the raw name.
+    let (s, o) = renamed(
+        "non_utf8_published",
+        &case(vec![ok(draft("- `test -f report.md` succeeds"))]),
+    )
+    .unwrap();
+    assert_eq!(o, published(1, 0, false));
+    assert_eq!(s.tree[r"briefs/done/caf\xe9.md"], BRIEF);
+
+    // A direct `--run` on `briefs/caf\xe9.md`: the restore is a no-op.
+    let c = Case {
+        brief_at: "briefs/example.md",
+        ..case(vec![ok(String::new())])
+    };
+    let (s, o) = renamed("non_utf8_direct_run", &c).unwrap();
+    assert_eq!(o, failed(BriefFailure::Empty));
+    assert_eq!(s.tree[r"briefs/caf\xe9.md"], BRIEF);
 }
 
 /// Beta stamps, `fake` decomposes: the stamp runner's.

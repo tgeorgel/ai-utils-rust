@@ -1,6 +1,7 @@
 //! Small byte-level helpers shared by the lint and the validator: the
-//! regex builder, C-locale whitespace, awk records and one `sed` cut. No
-//! pattern lives here; each rule set keeps its own.
+//! regex builder, C-locale whitespace, awk records and one `sed` cut. The
+//! cut's pattern (`.*|[[:space:]]*grep`, in `from_last_grep`) is the one
+//! shared here; every rule pattern stays in its own rule set.
 
 use regex::bytes::{Regex, RegexBuilder};
 

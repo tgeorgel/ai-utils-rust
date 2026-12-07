@@ -19,10 +19,11 @@ use crate::ctx::Ctx;
 use crate::notify::Notifier;
 use crate::picker::providers_dir;
 use crate::providers::{Provider, RunRequest, load_provider};
-use crate::queue::task_name;
+use crate::queue::{task_name, task_stem};
 use crate::run::{io_text, mv, realpath_m, touch};
 use crate::taskfile::model_from_task;
 use chrono::NaiveDateTime;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -161,6 +162,16 @@ fn has_runner_line(path: &Path) -> bool {
     })
 }
 
+/// `PREFIX<stem>SUFFIX` as a file name: the stem's raw bytes kept, so a
+/// name that is not UTF-8 is not renamed (bash builds these paths from
+/// `basename "$BRIEF_FILE" .md`, bytes as they are).
+fn stem_file(prefix: &str, stem: &OsStr, suffix: &str) -> OsString {
+    let mut n = OsString::from(prefix);
+    n.push(stem);
+    n.push(suffix);
+    n
+}
+
 fn epoch_secs(t: SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
@@ -177,12 +188,16 @@ pub fn decompose(
     err: &mut dyn Write,
 ) -> DecomposeOutcome {
     let brief_file = args.brief_file;
+    // The raw stem names files; the lossy name is only printed or written.
+    let brief_stem = task_stem(brief_file);
     let brief_name = task_name(brief_file);
     let timestamp = (deps.now)().1.format("%Y-%m-%d_%H-%M").to_string();
     let today = (deps.now)().1.format("%Y-%m-%d").to_string();
     let tree = &ctx.tree;
-    let raw_file = tree.run().join(format!("{timestamp}_{brief_name}.raw"));
-    let archive = tree.briefs_done().join(format!("{brief_name}.md"));
+    let raw_file = tree
+        .run()
+        .join(stem_file(&format!("{timestamp}_"), &brief_stem, ".raw"));
+    let archive = tree.briefs_done().join(stem_file("", &brief_stem, ".md"));
 
     if !brief_file.is_file() {
         let _ = writeln!(err, "Brief file not found: {}", brief_file.display());
@@ -246,6 +261,7 @@ pub fn decompose(
         ctx,
         deps,
         brief_file,
+        brief_stem,
         brief_name,
         decomp,
         stamp,
@@ -265,6 +281,9 @@ struct Decompose<'a> {
     ctx: &'a Ctx,
     deps: &'a BriefDeps<'a>,
     brief_file: &'a Path,
+    /// `BRIEF_NAME` as bytes: every path built from it.
+    brief_stem: OsString,
+    /// `BRIEF_NAME` as text (lossy): messages and the `.raw` header.
     brief_name: String,
     decomp: String,
     stamp: String,
@@ -322,7 +341,7 @@ impl Decompose<'_> {
     fn restore_brief(&self, err: &mut dyn Write) -> Step<()> {
         let briefs = self.ctx.tree.briefs();
         std::fs::create_dir_all(&briefs).map_err(|e| abort_io(err, &briefs, &e))?;
-        let dest = briefs.join(format!("{}.md", self.brief_name));
+        let dest = briefs.join(stem_file("", &self.brief_stem, ".md"));
         if !self.brief_file.exists() {
             return Ok(());
         }
@@ -420,7 +439,7 @@ impl Decompose<'_> {
                 "Auth failure. Brief restored to {}",
                 ctx.tree
                     .briefs()
-                    .join(format!("{}.md", self.brief_name))
+                    .join(stem_file("", &self.brief_stem, ".md"))
                     .display()
             );
             return Ok(DecomposeOutcome::AuthDeferred);
