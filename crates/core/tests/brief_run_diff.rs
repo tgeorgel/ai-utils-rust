@@ -17,8 +17,8 @@ mod support;
 use ai_core::brief::decompose::{BriefFailure, DecomposeOutcome};
 use pretty_assertions::assert_eq;
 use support::briefrun::{
-    BAD, BRIEF, Case, NAME, Side, assert_inbox_absent, assert_rejected, bash_side, case, draft,
-    draft_named, ok, raw, rust_side, setup,
+    BAD, BRIEF, Case, NAME, Side, assert_inbox_absent, assert_rejected, bash_side, bash_side_env,
+    case, draft, draft_named, ok, raw, rust_side, setup,
 };
 
 fn sides(c: &Case) -> (Side, Side, DecomposeOutcome) {
@@ -429,6 +429,172 @@ fn run_paths_match_bash() {
     assert!(s.tree[&format!("backlog-for-review/{NAME}")].contains("## Runner\nbeta\n"));
 }
 
+/// Both sides stop where bash's `set -e` stops, with status `status`:
+/// everything is equal but stderr, which is each side's own diagnostic
+/// (bash's names its line); both name `needle`. No notification, no
+/// closing line. `guard` runs on each fixture after setup and is dropped
+/// after both sides ran.
+fn compare_abort_with<G>(
+    name: &str,
+    c: &Case,
+    needle: &str,
+    status: u8,
+    guard: &dyn Fn(&support::launcher::Fixture) -> G,
+) -> (Side, DecomposeOutcome) {
+    let (bx, _, bpath) = setup(c);
+    let (rx, cfg, rpath) = setup(c);
+    let _g = (guard(&bx), guard(&rx));
+    let mut bash = bash_side(&bx, &bpath, c.runner_flag);
+    let (mut rust, outcome) = rust_side(&rx, &cfg, &rpath, c.runner_flag);
+    assert!(
+        bash.stderr.contains(needle),
+        "{name}: bash: {}",
+        bash.stderr
+    );
+    assert!(
+        rust.stderr.contains(needle),
+        "{name}: rust: {}",
+        rust.stderr
+    );
+    assert!(
+        rust.stderr.starts_with("ai-brief: "),
+        "{name}: {}",
+        rust.stderr
+    );
+    bash.stderr.clear();
+    rust.stderr.clear();
+    assert_eq!(rust, bash, "{name}");
+    assert_inbox_absent(&rust);
+    assert_eq!(rust.status, i32::from(status), "{name}");
+    assert!(
+        matches!(&outcome, DecomposeOutcome::Aborted { status: s, .. } if *s == status),
+        "{name}: {outcome:?}"
+    );
+    assert!(rust.notifications.is_empty(), "{name}");
+    assert!(!rust.stdout.contains("REVIEW GATE"), "{name}");
+    (rust, outcome)
+}
+
+fn compare_abort(name: &str, c: &Case, needle: &str, status: u8) -> Side {
+    compare_abort_with(name, c, needle, status, &|_| ()).0
+}
+
+/// The `set -e` stops reachable without dropping privileges: a wrong-type
+/// entry in the tree.
+#[test]
+fn run_aborts_match_bash() {
+    bashref_test!();
+    let good = || draft("- `test -f report.md` succeeds");
+
+    // `mkdir -p`: a file at `briefs/done`. The other directories are still
+    // created; no call.
+    let c = Case {
+        prepare: |fx| {
+            std::fs::create_dir_all(fx.tasks().join("briefs")).unwrap();
+            std::fs::write(fx.tasks().join("briefs/done"), "").unwrap();
+        },
+        ..case(vec![ok(good())])
+    };
+    let s = compare_abort("mkdir", &c, "File exists", 1);
+    assert!(s.calls.is_empty());
+    assert!(
+        s.dirs.iter().any(|d| d == "backlog-for-review"),
+        "{:?}",
+        s.dirs
+    );
+
+    // The `.raw` redirect: a directory at the run's `.raw` path, on an
+    // empty answer. The brief is not restored.
+    let c = Case {
+        prepare: |fx| {
+            std::fs::create_dir_all(fx.tasks().join("run/2026-12-06_09-41_example.raw")).unwrap();
+        },
+        ..case(vec![ok(String::new())])
+    };
+    let s = compare_abort("raw_redirect", &c, "Is a directory", 1);
+    assert!(s.tree.contains_key("run/example.md"));
+
+    // `rm -f` of the cooldown marker: a directory there.
+    let c = Case {
+        prepare: |fx| std::fs::create_dir_all(fx.tasks().join(".auth-cooldown-fake")).unwrap(),
+        ..case(vec![ok(good())])
+    };
+    let s = compare_abort("cooldown_rm", &c, "Is a directory", 1);
+    assert!(!s.stdout.contains("Runner finished"));
+
+    // The extraction write: a directory at the task's name (gawk's fatal
+    // redirect, status 2).
+    let c = Case {
+        prepare: |fx| {
+            std::fs::create_dir_all(fx.tasks().join("backlog-for-review").join(NAME)).unwrap();
+        },
+        ..case(vec![ok(good())])
+    };
+    let s = compare_abort("extraction_write", &c, "Is a directory", 2);
+    assert!(s.tree.contains_key("run/example.md"));
+
+    // The final `rm -f` of the `.raw`: a directory there. The brief is
+    // already archived.
+    let c = Case {
+        prepare: |fx| {
+            std::fs::create_dir_all(fx.tasks().join("run/2026-12-06_09-41_example.raw")).unwrap();
+        },
+        ..case(vec![ok(good())])
+    };
+    let s = compare_abort("final_raw_rm", &c, "Is a directory", 1);
+    assert!(s.tree.contains_key("briefs/done/example.md"));
+}
+
+/// An emitted name with an empty slug (`2026-12-06_.md`):
+/// `repair_brief_task_graph`'s `emitted[""]=1` is a "bad array subscript".
+/// That expansion error does not exit `ai-brief`: bash abandons the whole
+/// top-level `if [ "$MODE" = run ]` block and falls through into launcher
+/// mode. In production the child runs inside its own tmux session, so the
+/// launcher finds `=ai-brief-<runner>-<brief>` alive, prints one line and
+/// exits 1; `ACTIVE_SESSION` reproduces that here. Rust stops with
+/// `Aborted{1}` at the check: the same tree (stamped file kept, brief in
+/// `run/`, no `.raw`), no notification, the same status; bash's extra
+/// launcher line is the only difference besides each side's diagnostic.
+#[test]
+fn graph_fatal_matches_bash_state() {
+    bashref_test!();
+    let text = draft_named("- `test -f out.txt` succeeds", "2026-12-06_.md");
+    let c = case(vec![ok(text)]);
+    let (bx, _, bpath) = setup(&c);
+    let mut bash = bash_side_env(
+        &bx,
+        &bpath,
+        None,
+        &[("ACTIVE_SESSION", "=ai-brief-fake-example")],
+    );
+    let (rx, cfg, rpath) = setup(&c);
+    let (mut rust, outcome) = rust_side(&rx, &cfg, &rpath, None);
+    assert!(
+        bash.stderr.contains("bad array subscript"),
+        "{}",
+        bash.stderr
+    );
+    assert!(
+        rust.stderr.contains("bad array subscript"),
+        "{}",
+        rust.stderr
+    );
+    bash.stderr.clear();
+    rust.stderr.clear();
+    let tail = "Session 'ai-brief-fake-example' already running. Attach: tmux attach -t ai-brief-fake-example\n";
+    assert!(bash.stdout.ends_with(tail), "{}", bash.stdout);
+    bash.stdout.truncate(bash.stdout.len() - tail.len());
+    assert_eq!(rust, bash);
+    assert!(
+        matches!(outcome, DecomposeOutcome::Aborted { status: 1, .. }),
+        "{outcome:?}"
+    );
+    assert!(rust.tree["backlog-for-review/2026-12-06_.md"].contains("## Runner\nfake"));
+    assert!(rust.tree.contains_key("run/example.md"));
+    assert!(!rust.tree.keys().any(|k| k.ends_with(".raw")));
+    assert!(rust.notifications.is_empty());
+}
+
 fn is_root() -> bool {
     rustix::process::geteuid().is_root()
 }
@@ -462,24 +628,9 @@ fn archive_not_writable_aborts() {
         },
         ..case(vec![ok(draft("- `test -f report.md` succeeds"))])
     };
-    let (bx, _, bpath) = setup(&c);
-    let (rx, cfg, rpath) = setup(&c);
-    let _restore = Restore(vec![
-        bx.tasks().join("briefs/done"),
-        rx.tasks().join("briefs/done"),
-    ]);
-    let mut bash = bash_side(&bx, &bpath, None);
-    let (mut rust, outcome) = rust_side(&rx, &cfg, &rpath, None);
-    assert!(bash.stderr.contains("Permission denied"), "{}", bash.stderr);
-    assert!(rust.stderr.contains("Permission denied"), "{}", rust.stderr);
-    assert!(rust.stderr.starts_with("ai-brief: "), "{}", rust.stderr);
-    bash.stderr.clear();
-    rust.stderr.clear();
-    assert_eq!(rust, bash);
-    assert!(
-        matches!(outcome, DecomposeOutcome::Aborted { status: 1, .. }),
-        "{outcome:?}"
-    );
+    let restore = |fx: &support::launcher::Fixture| Restore(vec![fx.tasks().join("briefs/done")]);
+    let (rust, _) =
+        compare_abort_with("archive_not_writable", &c, "Permission denied", 1, &restore);
     assert!(rust.tree.contains_key("run/example.md"));
     assert!(
         rust.tree

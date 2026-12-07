@@ -747,11 +747,10 @@ impl Decompose<'_> {
             );
         }
         let _ = writeln!(out, "Brief archived: {}", self.archive.display());
-        let queue = tree.inbox();
         let _ = writeln!(
             out,
             "REVIEW GATE: read them, then move the ones you want run into {}/",
-            queue.display()
+            tree.inbox().display()
         );
         Ok(DecomposeOutcome::Published {
             tasks: n_files,

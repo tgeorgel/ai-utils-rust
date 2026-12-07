@@ -190,6 +190,16 @@ fn tree(fx: &Fixture) -> BTreeMap<String, String> {
 
 /// bash `ai-brief --run <path> [--runner <flag>]`.
 pub fn bash_side(fx: &Fixture, path: &Path, runner_flag: Option<&str>) -> Side {
+    bash_side_env(fx, path, runner_flag, &[])
+}
+
+/// [`bash_side`] with `env` added to the fixture environment.
+pub fn bash_side_env(
+    fx: &Fixture,
+    path: &Path,
+    runner_flag: Option<&str>,
+    env: &[(&str, &str)],
+) -> Side {
     let mut args = vec!["--run".to_owned(), path.to_string_lossy().into_owned()];
     if let Some(r) = runner_flag {
         args.push("--runner".to_owned());
@@ -198,7 +208,7 @@ pub fn bash_side(fx: &Fixture, path: &Path, runner_flag: Option<&str>) -> Side {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let log = fx.root().join("notify.txt");
     let _ = std::fs::remove_file(&log);
-    let out = output_retrying(&mut fx.command("ai-brief", &args, &[]));
+    let out = output_retrying(&mut fx.command("ai-brief", &args, env));
     Side {
         stdout: m(fx, &String::from_utf8_lossy(&out.stdout)),
         stderr: m(fx, &String::from_utf8_lossy(&out.stderr)),

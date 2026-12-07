@@ -153,42 +153,61 @@ fn repair_budget_spent_by_first_call() {
 
 /// The review gate: nothing in `src/brief/` names `inbox` except the two
 /// printed lines that tell the human where to move tasks (`REVIEW GATE: …`
-/// here, `Result  : …` in the launcher). A mention must sit in the same
-/// statement as one of those literals (at most three lines away, as
-/// `rustfmt` leaves a long `writeln!`), and each literal covers at most
-/// one mention.
+/// here, `Result  : …` in the launcher). A mention must be on the line of
+/// one of those literals or on the next one (where `rustfmt` puts the
+/// argument of a long `writeln!`); each literal covers one mention.
 #[test]
 fn brief_module_never_names_inbox() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/brief");
-    let mut allowed_used = 0;
+    let mut allowed = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        let anchors: Vec<usize> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| l.contains("\"REVIEW GATE: ") || l.contains("\"Result  : "))
-            .map(|(i, _)| i)
-            .collect();
-        let mut used = vec![false; anchors.len()];
+        let is_anchor = |i: usize| {
+            lines
+                .get(i)
+                .is_some_and(|l| l.contains("\"REVIEW GATE: ") || l.contains("\"Result  : "))
+        };
+        let mut used = std::collections::HashSet::new();
         for (i, line) in lines.iter().enumerate() {
             if !line.to_ascii_lowercase().contains("inbox") {
                 continue;
             }
-            let slot = anchors
-                .iter()
-                .position(|&a| a.abs_diff(i) <= 3)
+            let anchor = [i, i.wrapping_sub(1)]
+                .into_iter()
+                .find(|&a| is_anchor(a))
                 .unwrap_or_else(|| panic!("{}:{}: names inbox: {line}", path.display(), i + 1));
             assert!(
-                !used[slot],
-                "{}:{}: a second inbox mention near one printed line",
+                used.insert(anchor),
+                "{}:{}: a second inbox mention at one printed line",
                 path.display(),
                 i + 1
             );
-            used[slot] = true;
-            allowed_used += 1;
+            allowed += 1;
         }
     }
-    assert!(allowed_used <= 2);
+    assert!(allowed <= 2, "{allowed}");
+}
+
+/// The repair call gets what is left of the budget: the first call took
+/// 20 s of 60.
+#[test]
+fn repair_timeout_is_remaining_budget() {
+    let c = case(vec![ok(draft(BAD)), ok(draft(BAD))]);
+    let (fx, cfg, path) = setup(&c);
+    let first = fx.root().join("script/calls/1.prompt");
+    let clock = move || {
+        let (sys, local) = fixed_clock();
+        if first.exists() {
+            let step = Duration::from_secs(20);
+            (sys + step, local + step)
+        } else {
+            (sys, local)
+        }
+    };
+    let (side, _) = rust_side_at(&fx, &cfg, &path, None, &clock);
+    assert_eq!(side.calls.len(), 2);
+    assert_eq!(side.calls[0].args[2], "60");
+    assert_eq!(side.calls[1].args[2], "40");
 }
