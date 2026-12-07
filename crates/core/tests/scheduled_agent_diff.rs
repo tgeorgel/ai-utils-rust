@@ -77,15 +77,20 @@ impl Cases {
     }
 }
 
-/// Runs `script` after `lib.sh` and the cut functions; bash must succeed
-/// with nothing on stderr.
-fn run_bash(fx: &Fixture, script: &str) {
+/// Runs `script` after `lib.sh` and the cut functions; returns bash's
+/// stderr, and bash must exit 0.
+fn run_bash_err(fx: &Fixture, script: &str) -> String {
     let fns = fx.root().join("app/agent-fns.sh");
     std::fs::write(&fns, cut_functions(&ai_scheduled_source(), &FUNCTIONS)).unwrap();
     std::fs::create_dir_all(fx.root().join("out")).unwrap();
     let out = fx.bash_lib(&format!("source \"$HOME/app/agent-fns.sh\"\n{script}"));
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
     assert!(out.status.success(), "bash status {:?}", out.status);
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// `run_bash_err`, with nothing on stderr.
+fn run_bash(fx: &Fixture, script: &str) {
+    assert_eq!(run_bash_err(fx, script), "");
 }
 
 fn check(fx: &Fixture, cases: &Cases) {
@@ -364,4 +369,80 @@ fn memory_ledger_matches_bash() {
             assert_eq!(r, None, "a refused slug creates nothing");
         }
     }
+}
+
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+fn chmod(p: &Path, mode: u32) {
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The ledger cases only an ordinary user can reach (root ignores mode
+/// bits); `scripts/test-linux` runs this again as nobody. errexit is off in
+/// bash here, so each step runs whatever failed before it:
+/// - a read-only ledger in a writable state dir: the append fails, the trim
+///   still replaces it (0600, no new line);
+/// - a write-only ledger: the line is appended, the trim's `tail` fails and
+///   its temp file is removed;
+/// - a read-only state dir: the append works, `mktemp` fails, the ledger
+///   keeps every line.
+///
+/// Rust returns the first error instead of bash's tool messages (the
+/// standing departure family): bash's stderr is only checked to be there.
+#[test]
+fn memory_ledger_nonroot_matches_bash() {
+    bashref_test!();
+    if is_root() {
+        eprintln!("skipped: running as root, modes are ignored");
+        return;
+    }
+    let fx = Fixture::new();
+    let home = fx.root();
+    let cases: [(&str, u32, u32); 3] = [
+        ("ro", 0o444, 0o755),
+        ("wo", 0o200, 0o755),
+        ("rodir", 0o644, 0o555),
+    ];
+    let mut script = String::new();
+    let mut dirs = Vec::new();
+    for (name, file_mode, dir_mode) in cases {
+        let rust_tree = Tree::new(home.join(format!("r-{name}/tasks")));
+        let bash_state = home.join(format!("b-{name}/tasks/scheduled/.state"));
+        for dir in [rust_tree.sched_state(), bash_state.clone()] {
+            std::fs::create_dir_all(&dir).unwrap();
+            let mem = dir.join("w.memory.md");
+            std::fs::write(&mem, "a\nb\nc\n").unwrap();
+            chmod(&mem, file_mode);
+            chmod(&dir, dir_mode);
+        }
+        let r = append_agent_memory(&rust_tree, "w", Permission::Act, "yes", "x", 2, fixed_now());
+        assert!(r.is_err(), "{name}: the first failure is returned");
+        script.push_str(&format!(
+            "AGENT_MEMORY_LINES=2 SCHED_STATE_DIR={} append_agent_memory w act yes x\n",
+            sq(&bash_state.to_string_lossy())
+        ));
+        dirs.push((name, rust_tree.sched_state(), bash_state));
+    }
+    let err = run_bash_err(&fx, &script);
+    assert!(!err.is_empty(), "bash prints each failing tool's message");
+    for (name, rust, bash) in dirs {
+        assert_eq!(readable_state(&rust), readable_state(&bash), "{name}");
+    }
+}
+
+/// `state` of a directory whose files may not be readable: the modes are
+/// taken first, then each file is made readable to read its bytes.
+fn readable_state(dir: &Path) -> Option<BTreeMap<String, (Vec<u8>, u32)>> {
+    let mut out = BTreeMap::new();
+    for e in std::fs::read_dir(dir).ok()? {
+        let p = e.unwrap().path();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777;
+        chmod(&p, mode | 0o400);
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        out.insert(name, (std::fs::read(&p).unwrap(), mode));
+    }
+    chmod(dir, 0o755);
+    Some(out)
 }

@@ -17,6 +17,7 @@ use crate::taskfile::field;
 use crate::tree::Tree;
 use chrono::{DateTime, FixedOffset};
 use std::io::{self, Write};
+use std::path::Path;
 
 /// `rule` for `read` (l.221–230).
 const RULE_READ: &str = r#"you may observe and report only. You must not write any file, create any record, modify any repository, or cause any externally visible action. You must not emit a suggestion stub. Your entire output is the report a human will read."#;
@@ -169,8 +170,11 @@ pub fn agent_memory_block(tree: &Tree, slug: &str, agent: Option<&str>, lines: u
 /// A slug `agent_memory_path` refuses writes nothing, not even the state
 /// directory.
 ///
-/// The first failure is returned; bash runs with `set -e` off here, so the
-/// caller prints it and carries on. A failed trim leaves the appended line.
+/// bash runs this with errexit off, so every step runs whatever failed
+/// before it: a ledger that cannot be appended to is still trimmed (and so
+/// replaced by a 0600 copy), and a failed trim keeps the appended line.
+/// The first failure is returned; the caller prints it and carries on
+/// (bash prints each tool's message).
 pub fn append_agent_memory(
     tree: &Tree,
     slug: &str,
@@ -183,7 +187,6 @@ pub fn append_agent_memory(
     let Some(mem) = tree.agent_memory_path(slug) else {
         return Ok(());
     };
-    std::fs::create_dir_all(tree.sched_state())?;
     let outcome = if outcome.is_empty() {
         "nothing"
     } else {
@@ -194,17 +197,25 @@ pub fn append_agent_memory(
         now.format("%Y-%m-%d %H:%M"),
         perm.as_str()
     );
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&mem)?
-        .write_all(line.as_bytes())?;
+    let steps = [
+        std::fs::create_dir_all(tree.sched_state()),
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&mem)
+            .and_then(|mut f| f.write_all(line.as_bytes())),
+        trim(&mem, lines),
+    ];
+    steps.into_iter().collect()
+}
 
-    let name = mem
+/// `tmp=$(mktemp "$mem.XXXXXX")`, then `tail -n <lines> "$mem" > "$tmp"`
+/// and `mv "$tmp" "$mem"`, or `rm -f "$tmp"` when `tail` fails.
+fn trim(mem: &Path, lines: u32) -> io::Result<()> {
+    let mut prefix = mem
         .file_name()
         .expect("a memory path has a file name")
         .to_os_string();
-    let mut prefix = name;
     prefix.push(".");
     let dir = mem.parent().expect("a memory path has a parent");
     let mut tmp = tempfile::Builder::new()
@@ -212,9 +223,9 @@ pub fn append_agent_memory(
         .rand_bytes(6)
         .tempfile_in(dir)?;
     // On a failed read or write the temp file is dropped, so removed.
-    let bytes = std::fs::read(&mem)?;
+    let bytes = std::fs::read(mem)?;
     tmp.write_all(tail(&bytes, lines))?;
-    tmp.persist(&mem).map_err(|e| e.error)?;
+    tmp.persist(mem).map_err(|e| e.error)?;
     Ok(())
 }
 
