@@ -11,6 +11,12 @@
 //! `auth_cooldown_min` when a test waits out a cooldown. It starts at the
 //! wall clock because `run` stamps cooldown markers with the real time.
 //!
+//! Jobs (`g0_scheduled`, `interop_scheduled`): `jobs_once` is one
+//! unattended `ai-scheduled` sweep on the same fake clock (as a fixed
+//! offset of the local zone) and the same stub response queue, its mail
+//! command the recording mailer of `support::sched`; `promote_from` is the
+//! human's move out of `backlog-for-review/` or `suggestions/`.
+//!
 //! Briefs (`g0_brief`): `decompose_once` is the unattended `ai-brief`
 //! launch, its spawner decomposing in-process straight away (production:
 //! a detached tmux session), on the same fake clock and the same stub
@@ -23,9 +29,10 @@ use ai_core::ctx::Ctx;
 use ai_core::notify::Notifier;
 use ai_core::picker::Sessions;
 use ai_core::run::{RunArgs, RunDeps, RunOutcome, run};
+use ai_core::scheduled::{JobsArgs, JobsDeps, JobsOutcome, jobs_run};
 use ai_core::sweep::{Claimed, Spawner, SweepArgs, SweepDeps, SweepOutcome, sweep};
 use ai_core::worktree::prune_isolated_worktrees;
-use chrono::{DateTime, Local, NaiveDateTime};
+use chrono::{DateTime, FixedOffset, Local, NaiveDateTime};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
@@ -71,6 +78,16 @@ pub fn fake_now() -> (SystemTime, NaiveDateTime) {
     let t = SystemTime::now() + OFFSET.get();
     (t, DateTime::<Local>::from(t).naive_local())
 }
+
+/// `fake_now` as the jobs read it: the local zone's offset at that instant.
+pub fn fake_now_fixed() -> DateTime<FixedOffset> {
+    DateTime::<Local>::from(fake_now().0).fixed_offset()
+}
+
+/// The config lines a jobs tree adds: the journal under the fixture root,
+/// the recording mailer, an `@example.test` operator.
+pub const JOBS_CONFIG: &str =
+    "brain_root=$HOME/brain\nagent_mail_cmd=$HOME/fakemail\nagent_mail_to=op@example.test\n";
 
 pub fn advance(minutes: u64) {
     OFFSET.set(OFFSET.get() + Duration::from_secs(minutes * 60));
@@ -122,6 +139,8 @@ pub struct G0 {
     pub decompositions: RefCell<Vec<DecomposeOutcome>>,
     /// Each decomposition's stdout and stderr, in order.
     pub brief_outputs: RefCell<Vec<(String, String)>>,
+    /// Each job sweep's stdout and stderr, in order.
+    pub job_outputs: RefCell<Vec<(String, String)>>,
 }
 
 /// `ai-brief --run <brief> --runner <runner>`, run as soon as the launcher
@@ -176,7 +195,60 @@ impl G0 {
             notifications: LogNotifier::default(),
             decompositions: RefCell::new(Vec::new()),
             brief_outputs: RefCell::new(Vec::new()),
+            job_outputs: RefCell::new(Vec::new()),
         }
+    }
+
+    /// `new`, with `JOBS_CONFIG` before `config`, the recording mailer at
+    /// `~/fakemail` (it logs into `~/mail/`), and bash's `ai-scheduled`
+    /// beside `ai-task` for the interop tests.
+    pub fn scheduled(config: &str, responses: &[(i32, Option<&str>, &str)]) -> G0 {
+        let g = G0::new(&format!("{JOBS_CONFIG}{config}"), responses);
+        let root = g.fx.root();
+        let mailer =
+            super::sched::MAILER.replace("$MAIL_LOG", &root.join("mail").to_string_lossy());
+        let path = root.join("fakemail");
+        fs::write(&path, mailer).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let reference = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/ai-utils");
+        fs::copy(
+            reference.join("ai-scheduled"),
+            root.join("app/ai-scheduled"),
+        )
+        .unwrap();
+        g
+    }
+
+    /// `scheduled/<slug>.md` holding `text`.
+    pub fn job(&self, slug: &str, text: &str) {
+        let p = self.path(&format!("scheduled/{slug}.md"));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    /// One unattended `ai-scheduled` sweep on the fake clock.
+    pub fn jobs_once(&self) -> JobsOutcome {
+        self.jobs_at(&fake_now_fixed)
+    }
+
+    /// One unattended `ai-scheduled` sweep reading `now`: the stub
+    /// responses, the recording mailer, `LogNotifier`, and the `PATH` bash
+    /// inherits (`Fixture::command`). Its output goes to `job_outputs`.
+    pub fn jobs_at(&self, now: &dyn Fn() -> DateTime<FixedOffset>) -> JobsOutcome {
+        let path = super::sched::inherited_path(&self.fx);
+        let deps = JobsDeps {
+            notifier: &self.notifications,
+            now,
+            path: Some(path.as_os_str()),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let o = jobs_run(&self.ctx, &JobsArgs::default(), &deps, &mut out, &mut err);
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+        self.job_outputs.borrow_mut().push((text(out), text(err)));
+        o
     }
 
     /// `inbox/<name>.md` in project `demo`: `extra` sections, then the
@@ -234,13 +306,16 @@ impl G0 {
     /// The human's promotion: `backlog-for-review/<file>` moved into
     /// `inbox/`, its mtime kept.
     pub fn promote(&self, file: &str) {
+        self.promote_from("backlog-for-review", file);
+    }
+
+    /// The human's promotion of `<dir>/<file>` (`backlog-for-review/` or
+    /// `suggestions/`) into `inbox/`, its mtime kept.
+    pub fn promote_from(&self, dir: &str, file: &str) {
         let inbox = self.path("inbox");
         fs::create_dir_all(&inbox).unwrap();
-        fs::rename(
-            self.path(&format!("backlog-for-review/{file}")),
-            inbox.join(file),
-        )
-        .unwrap_or_else(|e| panic!("promote {file}: {e}"));
+        fs::rename(self.path(&format!("{dir}/{file}")), inbox.join(file))
+            .unwrap_or_else(|e| panic!("promote {dir}/{file}: {e}"));
     }
 
     /// `new`, with `demo` isolated: `## Isolation: worktree` on the
