@@ -261,7 +261,7 @@ pub(super) fn show_prompt(out: &mut dyn Write, slug: &str, prompt: &str) {
 /// `deps.now` is in production. A window that is not a plain number makes
 /// `find` fail, so nothing is active; this is why
 /// `picker::runner_available`, which falls back to 30, is not reused.
-pub(super) fn cooldown_active(ctx: &Ctx, runner: &str, now: SystemTime) -> bool {
+pub(crate) fn cooldown_active(ctx: &Ctx, runner: &str, now: SystemTime) -> bool {
     let Some(marker) = ctx.tree.cooldown_path(runner) else {
         return false;
     };

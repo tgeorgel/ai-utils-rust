@@ -239,11 +239,17 @@ pub fn parse(raw: &str) -> (String, Vec<Edit>, String) {
     (cause.to_owned(), edits, commands.to_owned())
 }
 
+/// `files[name]`: the path of a basename, the later duplicate winning as in
+/// a Python dict.
+fn lookup<'a>(files: &'a [(String, PathBuf)], name: &str) -> Option<&'a PathBuf> {
+    files.iter().rev().find(|(k, _)| k == name).map(|(_, p)| p)
+}
+
 /// Python's `check(edit, files)`: the reason the edit is refused, or None.
 /// `files` maps basename to path; a later duplicate basename wins, as in a
 /// Python dict. The target is read afresh on every call.
 pub fn check(edit: &Edit, files: &[(String, PathBuf)]) -> Result<Option<String>, EngineError> {
-    let Some((_, path)) = files.iter().rev().find(|(k, _)| *k == edit.file) else {
+    let Some(path) = lookup(files, &edit.file) else {
         return Ok(Some(NOT_ALLOWED.to_owned()));
     };
     if py_strip(&edit.old).is_empty() {
@@ -489,12 +495,7 @@ fn try_apply(in_json: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result
     let mut texts: Vec<(PathBuf, String)> = Vec::new();
     for s in &edits {
         let e = &s.edit;
-        let p = &files
-            .iter()
-            .rev()
-            .find(|(k, _)| *k == e.file)
-            .expect("checked above")
-            .1;
+        let p = lookup(&files, &e.file).expect("checked above");
         let i = match texts
             .iter()
             .position(|(q, _)| q.as_os_str() == p.as_os_str())

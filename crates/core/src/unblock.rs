@@ -42,7 +42,7 @@ pub fn exit_code(o: &UnblockOutcome) -> u8 {
 }
 
 /// `basename "${slug%.md}"`.
-fn clean_slug(raw: &str) -> String {
+pub(crate) fn clean_slug(raw: &str) -> String {
     let s = raw.strip_suffix(".md").unwrap_or(raw);
     let t = s.trim_end_matches('/');
     if t.is_empty() {
@@ -53,7 +53,7 @@ fn clean_slug(raw: &str) -> String {
 
 /// `fnmatch` as `find -name` uses it: `*`, `?`, `[...]` (with `!`/`^`
 /// negation and ranges) and backslash escapes.
-fn fnmatch(p: &[u8], s: &[u8]) -> bool {
+pub(crate) fn fnmatch(p: &[u8], s: &[u8]) -> bool {
     match p.split_first() {
         None => s.is_empty(),
         Some((b'*', rest)) => (0..=s.len()).any(|i| fnmatch(rest, &s[i..])),

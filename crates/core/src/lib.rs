@@ -8,6 +8,7 @@ pub mod eval;
 pub mod job;
 pub mod locks;
 pub mod notify;
+pub mod oneshot;
 pub mod picker;
 pub mod precondition;
 pub mod project;

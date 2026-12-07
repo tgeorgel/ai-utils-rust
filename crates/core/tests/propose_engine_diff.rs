@@ -67,17 +67,19 @@ fn replace_bytes(b: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// stdout/stderr with the tree path masked; a traceback (Python) or a lone
-/// `ai-propose: …` line (Rust) becomes `<TRACEBACK>`.
+/// stdout/stderr with the tree path masked; a Python traceback (from its
+/// `Traceback` line to the end) or a lone `ai-propose: …` line (Rust)
+/// becomes `<TRACEBACK>`, and whatever precedes it is kept.
 fn masked(o: Out, tree: &Path) -> Out {
     let t = tree.display().to_string();
-    let err = if o.stderr.contains("Traceback (most recent call last):")
-        || (o.stderr.starts_with("ai-propose: ") && o.stderr.lines().count() == 1)
-    {
+    let err = if let Some(at) = o.stderr.find("Traceback (most recent call last):") {
         eprintln!(
             "  masked stderr: {}",
             o.stderr.trim_end().lines().last().unwrap_or("")
         );
+        format!("{}<TRACEBACK>\n", o.stderr[..at].replace(&t, "<TREE>"))
+    } else if o.stderr.starts_with("ai-propose: ") && o.stderr.lines().count() == 1 {
+        eprintln!("  masked stderr: {}", o.stderr.trim_end());
         "<TRACEBACK>\n".to_owned()
     } else {
         o.stderr.replace(&t, "<TREE>")
@@ -90,8 +92,8 @@ fn masked(o: Out, tree: &Path) -> Out {
 }
 
 /// Every file under `tree`: relative path, bytes (tree path masked), mode.
-fn snapshot(tree: &Path) -> Vec<(String, String, u32)> {
-    fn walk(dir: &Path, tree: &Path, out: &mut Vec<(String, String, u32)>) {
+fn snapshot(tree: &Path) -> Vec<(String, Vec<u8>, u32)> {
+    fn walk(dir: &Path, tree: &Path, out: &mut Vec<(String, Vec<u8>, u32)>) {
         for e in fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
             let meta = fs::symlink_metadata(&p).unwrap();
@@ -106,7 +108,7 @@ fn snapshot(tree: &Path) -> Vec<(String, String, u32)> {
             );
             out.push((
                 p.strip_prefix(tree).unwrap().display().to_string(),
-                String::from_utf8_lossy(&bytes).into_owned(),
+                bytes,
                 meta.permissions().mode() & 0o7777,
             ));
         }
@@ -544,6 +546,11 @@ fn difflib_bulk_matches_python() {
         String::from_utf8_lossy(&out.stderr)
     );
     let want: Vec<Vec<String>> = serde_json::from_slice(&out.stdout).unwrap();
+    // Coverage: the popular-element rule (len(b) >= 200) and diffs with
+    // several hunks are both exercised.
+    assert!(cases.iter().filter(|(_, b)| b.len() >= 200).count() >= 50);
+    let hunks = |w: &Vec<String>| w.iter().filter(|l| l.starts_with("@@")).count();
+    assert!(want.iter().filter(|w| hunks(w) > 1).count() >= 20);
     let mut differ = 0;
     for ((a, b), w) in cases.iter().zip(&want) {
         let a: Vec<&str> = a.iter().map(String::as_str).collect();

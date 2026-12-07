@@ -20,6 +20,7 @@ pub mod eval;
 pub mod g0;
 pub mod gitrepo;
 pub mod launcher;
+pub mod propose;
 pub mod run;
 pub mod sched;
 pub mod wtrun;
