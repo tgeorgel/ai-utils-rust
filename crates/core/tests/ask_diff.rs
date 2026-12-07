@@ -259,6 +259,43 @@ fn context_matches_bash() {
             },
         ],
     );
+    // Every cap exceeded (definition 6000, ledger 100000, report 4000),
+    // and NULs in the context: printed raw by --context, dropped with a
+    // warning by `$(ask_context)`.
+    let sides = compare(
+        "caps and NULs",
+        BASE,
+        &|ax: &Ax| {
+            shell_tree(ax);
+            let s = "tasks/scheduled/.state";
+            ax.put(
+                "tasks/scheduled/inbound.md",
+                format!("DEF\0{}\n", "d".repeat(7000)),
+            );
+            let mut ledger = "2026-10-05 | ok\n".repeat(7000);
+            ledger.push_str("2026-10-06 | report=big.md\n");
+            ax.put(&format!("{s}/inbound.memory.md"), ledger);
+            ax.put(
+                "brain/personal/journal/big.md",
+                format!("{}\n", "r".repeat(5000)),
+            );
+            ax.answer(0, None, "ok\n");
+        },
+        &[Inv::context("mail"), Inv::ask("mail", &["q"])],
+    );
+    let out = sides[0].out();
+    for want in [
+        "[truncated: 6000 of 7005 bytes shown]",
+        "[truncated: 100000 of 112027 bytes shown]",
+        "[truncated: 4000 of 5001 bytes shown]",
+    ] {
+        assert!(out.contains(want), "{want}");
+    }
+    assert!(sides[0].stdout.0.contains(&0), "--context prints the NUL");
+    assert_eq!(
+        sides[1].err(),
+        "ai-ask: warning: command substitution: ignored null byte in input\n"
+    );
     // `.run` values `date` may refuse or that overflow.
     let sides = compare(
         "run stamps",
@@ -299,6 +336,8 @@ fn errexit_routine_matches_bash() {
     let prepare = |ax: &Ax| {
         shell_tree(ax);
         ax.put("agents/mail/routines/ .md", "BLANK-SLUG\n");
+        // A literal `.md` is a dotfile: the glob skips it.
+        ax.put("agents/mail/routines/.md", "DOT-MD\n");
         ax.put("agents/mail/routines/z.md", "AFTER\n");
         ax.answer(0, None, "fine\n");
     };
@@ -318,7 +357,7 @@ fn errexit_routine_matches_bash() {
     );
     assert!(!out.contains("AFTER"), "{out}");
     let p = String::from_utf8_lossy(&sides[1].calls[0].prompt.0).into_owned();
-    assert!(p.contains("AFTER"), "{p}");
+    assert!(p.contains("AFTER") && !p.contains("DOT-MD"), "{p}");
 }
 
 #[test]
@@ -456,9 +495,17 @@ fn tty_line_matches_bash() {
             Inv::ask("mail", &["q"]).tty(),
             Inv::ask("mail", &["q"]).tty(),
             Inv::context("mail").tty(),
+            // Stdin a terminal too: not read, so no question.
+            Inv::ask("mail", &[]).tty(),
         ],
     );
     assert_eq!(sides[0].err(), "asking mail (runner stub)...\n");
+    assert_eq!(sides[3].status, 2, "{:?}", sides[3]);
+    assert!(
+        sides[3]
+            .err()
+            .starts_with("ai-ask: no question for 'mail'\nUsage:")
+    );
     assert_eq!(
         sides[1].err(),
         "asking mail (runner stub)...\nai-ask: empty answer (exit 0)\n"

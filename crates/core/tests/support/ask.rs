@@ -157,7 +157,9 @@ pub struct Inv {
     /// The question words (bash joins them with one space; so does 1c).
     pub words: Vec<String>,
     pub context: bool,
-    /// Stdin when it is not a terminal (bash gets `/dev/null` for `None`).
+    /// Stdin when it is not a terminal. For `None`, bash gets `/dev/null`
+    /// (it reads it as empty, which refuses alike), or the terminal under
+    /// `tty`.
     pub stdin: Option<Vec<u8>>,
     /// Stderr is a terminal (bash runs under `script`).
     pub tty: bool,
@@ -170,7 +172,7 @@ impl Inv {
             agent: None,
             words: Vec::new(),
             context: false,
-            stdin: Some(Vec::new()),
+            stdin: None,
             tty: false,
             zone: UTC,
         }
