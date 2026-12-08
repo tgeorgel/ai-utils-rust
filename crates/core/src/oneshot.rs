@@ -15,8 +15,6 @@ pub struct Oneshot {
     pub rc: i32,
     /// `ai_is_auth_failure` on the stdout capture, or on the stderr one.
     pub auth: bool,
-    /// `$(ai_json_text …)`: the answer, trailing newlines stripped.
-    pub text: String,
     /// `ai_json_text … > file`: the answer's bytes as printed, for a caller
     /// that writes them to a file (`ai-propose`'s raw answer).
     pub raw: Vec<u8>,
@@ -46,13 +44,5 @@ pub fn call(
     let rc = provider.run(&req)?;
     let auth = provider.is_auth_failure(json.path()) || provider.is_auth_failure(errf.path());
     let raw = provider.json_text_raw(json.path());
-    let text = String::from_utf8_lossy(&raw)
-        .trim_end_matches('\n')
-        .to_owned();
-    Ok(Oneshot {
-        rc,
-        auth,
-        text,
-        raw,
-    })
+    Ok(Oneshot { rc, auth, raw })
 }

@@ -28,11 +28,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
-/// `test_history.sh`'s config, on the `stub` runner.
 /// The bash side's locale, set explicitly: `LC_ALL=C` (the fixture's
 /// `env_clear` alone would leave it to the system default).
 pub const C_LOCALE: &[(&str, &str)] = &[("LC_ALL", "C")];
 
+/// `test_history.sh`'s config, on the `stub` runner.
 pub const BASE: &str = "default_runner=nonexistent\nhistory_runner=stub\nauth_cooldown_min=30\n";
 
 /// The pipeline directories `test_history.sh` creates.

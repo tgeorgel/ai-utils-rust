@@ -376,7 +376,6 @@ pub fn run(
             Ok(oneshot::Oneshot {
                 rc: 1,
                 auth: false,
-                text: String::new(),
                 raw: Vec::new(),
             })
         }

@@ -12,6 +12,7 @@ use crate::picker::providers_dir;
 use crate::providers::load_provider;
 use crate::run::io_text;
 use crate::scheduled::{concat, cooldown_active, is_space};
+use crate::suggest::basename_bytes;
 use crate::taskfile::field;
 use chrono::{DateTime, Datelike, FixedOffset, Timelike};
 use std::ffi::{OsStr, OsString};
@@ -230,25 +231,6 @@ fn run_date(digits: &[u8], deps: &AskDeps, err: &mut dyn Write) -> Vec<u8> {
     .into_bytes()
 }
 
-/// GNU `basename`: trailing slashes dropped (all slashes: `/`), then what
-/// follows the last `/`.
-fn basename(b: &[u8]) -> &[u8] {
-    let trimmed = {
-        let mut end = b.len();
-        while end > 1 && b[end - 1] == b'/' {
-            end -= 1;
-        }
-        &b[..end]
-    };
-    if trimmed == b"/" {
-        return trimmed;
-    }
-    match trimmed.iter().rposition(|&c| c == b'/') {
-        Some(i) => &trimmed[i + 1..],
-        None => trimmed,
-    }
-}
-
 /// `grep -o 'report=[^,]*' "$mem" | tail -n 1 | sed 's/^report=//'`: the
 /// value of the last `report=` match in the ledger.
 fn last_report(ledger: &[u8]) -> Vec<u8> {
@@ -379,8 +361,16 @@ impl Context<'_> {
                 self.put("\n--- latest report (");
                 self.put(&report);
                 self.put(") ---\n");
+                // GNU `basename -x…` rejects the value as an option, on
+                // stderr, and the journal directory itself is capped. A
+                // `--…` value is not reproduced (roadmap departures).
+                if report.len() > 1 && report[0] == b'-' && report[1] != b'-' {
+                    let _ = err.write_all(b"basename: invalid option -- '");
+                    let _ = err.write_all(&report[1..2]);
+                    let _ = err.write_all(b"'\nTry 'basename --help' for more information.\n");
+                }
                 let journal = concat(&self.ctx.cfg.brain_root(), "personal/journal");
-                let file = concat(&journal, OsStr::from_bytes(basename(&report)));
+                let file = concat(&journal, OsStr::from_bytes(basename_bytes(&report)));
                 self.capped(&file, CAP_REPORT, err)?;
             }
         }
@@ -517,20 +507,6 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn basename_like_gnu() {
-        for (a, b) in [
-            (&b"../x.md"[..], &b"x.md"[..]),
-            (b"dir/", b"dir"),
-            (b"a//", b"a"),
-            (b"/", b"/"),
-            (b"///", b"/"),
-            (b"plain", b"plain"),
-        ] {
-            assert_eq!(basename(a), b, "{}", a.escape_ascii());
-        }
-    }
 
     #[test]
     fn last_report_is_the_last_match() {

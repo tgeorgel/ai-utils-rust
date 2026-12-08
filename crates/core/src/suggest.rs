@@ -339,19 +339,26 @@ fn field(stub: &str, key: &str) -> String {
 
 /// `basename`: the last path component; `/` for a string of slashes. An
 /// argument starting with `-` is an option to it, and prints nothing.
+pub(crate) fn basename_bytes(b: &[u8]) -> &[u8] {
+    if b.len() > 1 && b[0] == b'-' {
+        return b"";
+    }
+    let mut end = b.len();
+    while end > 0 && b[end - 1] == b'/' {
+        end -= 1;
+    }
+    if end == 0 {
+        return if b.is_empty() { b"" } else { b"/" };
+    }
+    let t = &b[..end];
+    match t.iter().rposition(|&c| c == b'/') {
+        Some(i) => &t[i + 1..],
+        None => t,
+    }
+}
+
 fn basename(s: &str) -> String {
-    if s.len() > 1 && s.starts_with('-') {
-        return String::new();
-    }
-    let t = s.trim_end_matches('/');
-    if t.is_empty() {
-        return if s.is_empty() {
-            String::new()
-        } else {
-            "/".to_owned()
-        };
-    }
-    t.rsplit('/').next().unwrap_or_default().to_owned()
+    String::from_utf8_lossy(basename_bytes(s.as_bytes())).into_owned()
 }
 
 /// `tr -cd '[:alnum:]<extra>'` in the C locale.
@@ -397,6 +404,13 @@ mod tests {
         assert_eq!(basename("../../x"), "x");
         assert_eq!(basename("-"), "-");
         assert_eq!(basename("-x"), "");
+        for (a, b) in [
+            (&b"../x.md"[..], &b"x.md"[..]),
+            (b"a//", b"a"),
+            (b"-x.md", b""),
+        ] {
+            assert_eq!(basename_bytes(a), b, "{}", a.escape_ascii());
+        }
     }
 
     #[test]

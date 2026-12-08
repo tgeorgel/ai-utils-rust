@@ -166,7 +166,8 @@ fn refusals_match_bash() {
 
 /// The context's cases: published vs draft, never run, a `.run` with
 /// non-digits, a memory with and without `report=` (the last match wins,
-/// `basename` of `../x.md` and of `dir/`), a snapshot over 4000 bytes cut
+/// `basename` of `../x.md` and of `dir/`, and of `-x.md`, which GNU
+/// `basename` takes for an option), a snapshot over 4000 bytes cut
 /// inside `é`, a charter over 6000 bytes.
 fn context_tree(ax: &Ax) {
     listing_tree(ax);
@@ -181,7 +182,8 @@ fn context_tree(ax: &Ax) {
     ax.put("brain/personal/journal/x.md", "X-REPORT\n");
     ax.put(
         &format!("{s}/foo.memory.md"),
-        "2026-10-03 | perm=propose | signal=no | nothing to report\n",
+        "2026-10-03 | perm=propose | signal=no | nothing to report\n\
+         2026-10-04 | report=-x.md, done\n",
     );
     ax.put(
         &format!("{s}/Foo.snapshot.md"),

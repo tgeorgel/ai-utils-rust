@@ -21,6 +21,7 @@
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime};
 use support::diff::{lossy_prompts, same};
 use support::history::{
@@ -45,20 +46,25 @@ fn compare(name: &str, hx: &Hx, invs: &[Inv]) -> Vec<Side> {
         .collect()
 }
 
-/// The bash side runs with `LC_ALL=C` and no other locale variable.
+/// The bash side runs with `LC_ALL=C` and no other locale variable: a probe
+/// script run through the same `Fixture::command` + `C_LOCALE` as
+/// `bash_side` prints what a bash process there sees.
 fn c_locale(hx: &Hx) {
-    let cmd = hx.fx.command("ai-history", &[], C_LOCALE);
-    let locale: Vec<_> = cmd
-        .get_envs()
-        .filter(|(k, v)| {
-            let k = k.to_string_lossy();
-            v.is_some() && (k == "LANG" || k.starts_with("LC_"))
-        })
-        .map(|(k, v)| (k.to_owned(), v.unwrap().to_owned()))
-        .collect();
+    let probe = hx.root().join("app/probe-locale");
+    fs::write(
+        &probe,
+        "#!/bin/bash\nprintf 'LC_ALL=%s LANG=%s\\n' \"${LC_ALL-unset}\" \"${LANG-unset}\"\nenv | grep -E '^(LANG|LC_)' | sort\n",
+    )
+    .unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = hx
+        .fx
+        .command("probe-locale", &[], C_LOCALE)
+        .output()
+        .unwrap();
     assert_eq!(
-        locale,
-        [("LC_ALL".into(), "C".into())],
+        String::from_utf8_lossy(&out.stdout),
+        "LC_ALL=C LANG=unset\nLC_ALL=C\n",
         "the bash side's locale"
     );
 }
