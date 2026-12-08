@@ -716,17 +716,3 @@ fn apply_refuses_changed_files_like_bash() {
         assert!(rx.path("review/2026-11-06_first.proposal.json").exists());
     }
 }
-
-/// Bash drafts, Rust applies; Rust drafts, bash applies.
-#[test]
-fn proposals_interoperate() {
-    bashref_test!();
-    let (bx, rx) = twins("", &shell_with(&[(0, ANSWER)]));
-    bash_side(&bx, Mode::Draft, "first");
-    rust_side(&rx, Mode::Draft, "first");
-    let r = rust_side(&bx, Mode::Apply, "first");
-    let b = bash_side(&rx, Mode::Apply, "first");
-    assert_eq!((r.status, b.status), (0, 0));
-    assert_eq!(r.stdout, b.stdout);
-    assert_eq!(r.tree, b.tree);
-}

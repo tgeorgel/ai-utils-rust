@@ -29,6 +29,10 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 
 /// `test_history.sh`'s config, on the `stub` runner.
+/// The bash side's locale, set explicitly: `LC_ALL=C` (the fixture's
+/// `env_clear` alone would leave it to the system default).
+pub const C_LOCALE: &[(&str, &str)] = &[("LC_ALL", "C")];
+
 pub const BASE: &str = "default_runner=nonexistent\nhistory_runner=stub\nauth_cooldown_min=30\n";
 
 /// The pipeline directories `test_history.sh` creates.
@@ -271,9 +275,6 @@ pub struct Inv {
     /// Stdout and stderr are a terminal, colours from the marker `tput`
     /// (`MARKERS`).
     pub tty: bool,
-    /// The Rust side's clock; `FIXED_EPOCH` (UTC) when unset, as bash's
-    /// `date` shim.
-    pub now: Option<DateTime<FixedOffset>>,
 }
 
 impl Inv {
@@ -284,7 +285,6 @@ impl Inv {
             facts: false,
             refresh: false,
             tty: false,
-            now: None,
         }
     }
     /// The project view: the paragraph, then the facts.
@@ -473,7 +473,7 @@ pub fn bash_side(hx: &Hx, inv: &Inv) -> Side {
             .join(" ");
         let mut cmd = Command::new("script");
         cmd.env_clear();
-        for (k, v) in hx.fx.command("ai-history", &[], &[]).get_envs() {
+        for (k, v) in hx.fx.command("ai-history", &[], C_LOCALE).get_envs() {
             if let Some(v) = v {
                 cmd.env(k, v);
             }
@@ -487,7 +487,7 @@ pub fn bash_side(hx: &Hx, inv: &Inv) -> Side {
         return side(hx, &transcript, b"", out.status.code().unwrap_or(-1));
     }
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut cmd = hx.fx.command("ai-history", &argv, &[]);
+    let mut cmd = hx.fx.command("ai-history", &argv, C_LOCALE);
     cmd.current_dir(&cwd).stdin(Stdio::null());
     let out = super::launcher::output_retrying(&mut cmd);
     side(
@@ -524,11 +524,10 @@ pub fn rust_side(hx: &Hx, inv: &Inv) -> Side {
         refresh: inv.refresh,
     };
     let palette = if inv.tty { markers() } else { Palette::plain() };
-    let fixed = inv.now.unwrap_or_else(|| {
-        DateTime::from_timestamp(FIXED_EPOCH, 0)
-            .unwrap()
-            .fixed_offset()
-    });
+    // `FIXED_EPOCH` (UTC), as bash's `date` shim.
+    let fixed = DateTime::from_timestamp(FIXED_EPOCH, 0)
+        .unwrap()
+        .fixed_offset();
     let now = move || fixed;
     let deps = HistoryDeps {
         now: &now,

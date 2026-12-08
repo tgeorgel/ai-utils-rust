@@ -19,7 +19,7 @@ run only with `AIU_BASHREF=1` (`scripts/test-linux` sets it).
 | `test_task_picker.py` | black-box | `ai-task` picker, claim, cooldowns, preconditions, dry run | 1b-1 |
 | `test_dependency_locations.py` | white-box | sources `lib.sh`, calls `blocked_inbox_tasks` | 1b-1 |
 | `test_propose_launch.sh` | black-box | `ai-task` launching a detached `ai-propose` after grading | 1c (black-box against the shims; its `9>&-` property is the close-on-exec guarantee of the production `ProposalLauncher`, pinned by a 1c test) |
-| `test_propose.sh` | black-box | `ai-propose` | 1b-6 |
+| `test_propose.sh` | black-box | `ai-propose` | 1b-6 (done; per-group owners below); the file itself runs against the shims in 1c |
 | `test_codex.py` | mixed | white-box: codex provider functions through `lib.sh`; black-box: `ai-eval` | covered by the shell provider, which sources the real provider files; run as-is in 1c |
 | `test_claude_auth.sh` | white-box | sources `providers/claude.sh`, calls `ai_is_auth_failure` | covered by the shell provider, which sources the real provider files; run as-is in 1c |
 | `test_worktree.sh` | white-box | sources `lib.sh`, worktree helpers | 1b-3 (done; per-case owners below) |
@@ -28,8 +28,8 @@ run only with `AIU_BASHREF=1` (`scripts/test-linux` sets it).
 | `test_operator_routes.py` | black-box | `ai-scheduled --force`, operator routes | 1b-5 (done; per-test owners below); the file itself runs against the shims in 1c |
 | `test_agents_view.sh` | mixed | white-box: sources `lib.sh` for `schedule_period_sec`, `agent_memory_summary`; black-box: `dtask` AGENTS section | `schedule_period_sec`: done in 1a (`job_diff::schedule_period_matches_bash`); 1c (`agent_memory_summary` and the `dtask` output, with `ai status`) |
 | `test_review_views.sh` | black-box | `dtask` rows and SUGGESTIONS | 1c (`ai status`) |
-| `test_ask.sh` | black-box | `ai-ask` | 1b-6 |
-| `test_history.sh` | mixed | black-box: `ai-history`; one white-box case sources `lib.sh` and cuts `_canon` from `ai-history` to compare it with `canonical_project` | 1b-6 |
+| `test_ask.sh` | black-box | `ai-ask` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7; the file itself runs against the shims in 1c |
+| `test_history.sh` | mixed | black-box: `ai-history`; one white-box case sources `lib.sh` and cuts `_canon` from `ai-history` to compare it with `canonical_project` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7; the file itself runs against the shims in 1c |
 | `test_dashboard.py` | black-box | `dashboard_view.py`, the curses viewer `dtask -w` execs | 1c (`ai status --watch`) |
 
 ## `test_worktree.sh`, case by case
@@ -180,6 +180,97 @@ kind (`scheduled_monitor_diff`, `scheduled_planner_diff`: prompts, files,
 mails, journal) and the views (`agents_diff`); by the G0 scenarios in
 `g0_scheduled`; and by the interop tests in `interop_scheduled` (Linux,
 `AIU_BASHREF=1`).
+
+## `test_propose.sh`, group by group
+
+Each `# ──` group of `reference/ai-utils/tests/test_propose.sh` and the Rust
+tests that own it, in `crates/core/tests/`. `propose.rs` ports each group on
+`propose::run` (macOS and Linux); the script's own stub provider is
+reproduced on `tests/fixtures/providers/script.sh`, so no vendor path is
+left over. The `_diff` files run the same situations through bash's
+`ai-propose` (and the Python engine cut from it) on twin trees
+(`AIU_BASHREF=1`); `interop_propose` applies each engine's proposal with
+the other.
+
+| Group | Subject | Rust tests |
+|---|---|---|
+| draft | 3 edits kept, 3 rejected (duplicate old text, other brief, evaluator history); the `../../etc` edit reduced to its basename; drafting edits no task | `propose::draft_keeps_three_rejects_three`, `propose_engine::check_refusals`, `propose_engine::parse_reads_blocks`, `propose_diff::propose_matches_bash`, `propose_diff::duplicate_basenames_match_bash`, `propose_engine_diff::engine_matches_python` |
+| apply | task and sibling edited, history and the other brief's task untouched, JSON removed, `_Applied` line | `propose::apply_edits_task_and_sibling_only`, `propose_diff::propose_matches_bash`, `interop_propose::bash_draft_rust_apply`, `interop_propose::rust_draft_bash_apply`, `g0_propose::review_to_done_through_a_proposal` |
+| apply refuses stale edits, all or nothing | a redraft after apply keeps nothing; a hand edit between draft and apply refuses and changes no byte | `propose::apply_refuses_stale_all_or_nothing`, `propose::apply_refuses_changed_files`, `propose_engine::apply_all_or_nothing`, `propose_diff::apply_refuses_changed_files_like_bash`, the stale legs of `interop_propose::*` |
+| failures write nothing and pause nothing | empty answer, auth failure, 124: exit 1, no proposal, no cooldown marker | `propose::failures_write_nothing_pause_nothing`, `propose_diff::failures_match_bash`, `propose_diff::timeout_and_model_match_bash`, `propose_diff::invalid_octal_timeout_matches_bash` |
+| orphan proposals are cleared | an orphan pair removed; a no-edit answer says `(none)` and leaves no JSON | `propose::orphans_cleared_and_none_proposal`, `propose_diff::orphans_match_bash`, `propose_engine::build_writes_no_json_when_nothing_is_kept` |
+| slug resolution | an unknown slug; a path cannot reach outside `review/` | `propose::slug_resolution_refuses`, `propose_diff::failures_match_bash` (no task, ambiguous), `propose_diff::glob_slugs_match_bash` |
+
+`-h`, an unknown option and the missing-argument usage are the
+`review:propose` command's (1c). Beyond the bash file: `propose::lock_busy_refuses`,
+`propose::usage_and_instructions_derive_from_reference`,
+`propose_diff::siblings_and_report_match_bash`, `caps_match_bash`,
+`nul_and_byte_briefs_match_bash`, `propose_nonroot_matches_bash` (non-root
+pass of `scripts/test-linux`), and the difflib and JSON ports
+(`propose_engine::difflib_matches_python`, `pyjson_matches_python`,
+`propose_engine_diff::difflib_bulk_matches_python`).
+
+## `test_ask.sh`, group by group
+
+Each group of `reference/ai-utils/tests/test_ask.sh` and the Rust tests that
+own it. The bash file answers through a fake vendor CLI behind the real
+vendor provider; `ask.rs` ports each group on `ask::run` with the stub
+provider (`script.sh`: auth failure via its `stderr=` line), and
+`ask_diff` runs bash's `ai-ask` against Rust on the same stub
+(`AIU_BASHREF=1`). The vendor-provider path (the fake CLI, its JSONL
+events, its auth wording) is owned by 1b-7 (compiled providers). `-h`, an
+unknown option, `--` and the terminal checks (`[ -t 0 ]` before reading the
+question from stdin, `[ -t 2 ]` for the `asking …` line) are the
+`agent:ask` command's (1c); `core` receives them as `stdin: Option<reader>`
+and `stderr_tty`.
+
+| Group | Subject | Rust tests |
+|---|---|---|
+| listing | one line per agent (routines, published, domain); no call | `ask::listing_counts_routines`, `ask_diff::listing_matches_bash` |
+| refusals | unknown agent, a path as agent name, no question: exit 2, no call | `ask::refusals_exit_2_no_call`, `ask_diff::refusals_match_bash` |
+| `--context` | charter, published copy over the draft, never-published routine, ledger line, report, capped snapshot; no call | `ask::context_shows_published_copy`, `ask_diff::context_matches_bash`, `ask_diff::errexit_routine_matches_bash` |
+| a question, by argument and by stdin | one call, the answer printed, question, context and grounding rule in the prompt | `ask::question_by_argument_and_stdin`, `ask::stdin_read_only_where_bash_reads_it`, `ask::usage_and_prompt_derive_from_reference`, `ask_diff::questions_match_bash`, `ask_diff::tty_line_matches_bash` |
+| failures | auth failure and empty answer exit 1, no cooldown marker, nothing written | `ask::failures_exit_1_write_nothing`, `ask_diff::call_failures_match_bash`, `ask_diff::ask_nonroot_matches_bash` (non-root pass) |
+| cooldown | a runner in cooldown is not called | `ask::cooldown_runner_not_called`, `ask_diff::call_failures_match_bash` |
+
+## `test_history.sh`, group by group
+
+Each group of `reference/ai-utils/tests/test_history.sh` and the Rust tests
+that own it. As for `test_ask.sh`, the bash file's paragraph comes from a
+fake vendor CLI: `history.rs` ports each group with the stub provider and
+`history_diff` compares bash's `ai-history` against Rust on it
+(`AIU_BASHREF=1`, bash under `LC_ALL=C`); the vendor-provider path is
+1b-7's. `-h`, an unknown option (`--bogus`), the colour palette
+(`NO_COLOR`, `[ -t 1 ]`, `tput`) and `[ -t 2 ]` are the `project:history`
+command's (1c); `core` receives a `Palette` and `stderr_tty`.
+
+| Group | Subject | Rust tests |
+|---|---|---|
+| every project | most recently active first, last done and open counts, `never` | `history::listing_orders_by_last_done`, `history_diff::history_facts_match_bash` |
+| one project | NOW counts, review and suggestion lists, commit subject or first sentence, failed attempts left out, brief progress, `-n`, an alias argument, a brief's own base branch as merge target | `history::project_view_counts_and_lists`, `history::alias_and_brief_rules`, `history::worktree_brief_base_is_merge_target`, `history_diff::history_facts_match_bash` |
+| refusals | unknown project, `-n 0` (`--bogus`: 1c) | `history::refusals`, `history_diff::history_facts_match_bash` |
+| the alias table agrees with `canonical_project` | `_canon` against `canonical_project` over the file's tokens | `history::canon_agrees_with_canonical_project` |
+| read-only without the paragraph | `--facts` and the listing write nothing and call nothing | `history::facts_write_nothing_no_call`, every `history_diff` comparison (tree snapshot), `history_diff::history_worktree_reads_take_no_lock` |
+| WHERE THINGS STAND | first view calls once and caches; unchanged reuses; `--refresh` calls; a new task rewrites; a failed refresh keeps the cache, marked STALE; auth failure writes no marker; a runner in cooldown is not called; no cache and no answer says so (exit 0) | `history::first_view_calls_once_and_caches`, `unchanged_project_reuses_cache`, `refresh_calls_again`, `new_task_rewrites`, `failed_refresh_keeps_cache_marked_stale`, `auth_failure_no_cooldown_marker`, `cooldown_runner_not_called`, `no_cache_no_answer_says_so`, `fingerprint_matches_sha256sum`, `prompt_derives_from_reference`; `history_diff::history_stand_matches_bash`, `history_diff::cache_shared_with_bash`, `history_diff::history_nonroot_cache` (non-root pass) |
+| empty tree | prints nothing, exit 0 | `history::empty_tree_prints_nothing`, `history_diff::history_facts_match_bash` (case `empty tree`) |
+
+## `CLAUDE.md`: views for the human and fix proposals
+
+The numbered items of the bash repo's `CLAUDE.md` sections "Views for the
+human" (items 1–4; items 5 and 6 are `dtask`'s, 1c) and "Fix proposals
+(`ai-propose`)", and the Rust tests that pin each one.
+
+| Item | Rule | Rust tests |
+|---|---|---|
+| views 1 | `.history/` written only by `ai-history`; the fingerprint leaves suggestions out | `history::first_view_calls_once_and_caches`, `history::fingerprint_matches_sha256sum`, `history_diff::history_stand_matches_bash`, `history_diff::cache_shared_with_bash` |
+| views 2 | no cooldown marker from `ai-history` or `ai-ask`; a runner in cooldown is skipped; the call runs in an empty directory with separate captures | `history::auth_failure_no_cooldown_marker`, `history::cooldown_runner_not_called`, `ask::failures_exit_1_write_nothing`, `ask::cooldown_runner_not_called`, `ask_diff::call_failures_match_bash` and `history_diff::history_stand_matches_bash` (the working directory's listing at call time is compared) |
+| views 3 | only `done/*.task.md` counts as finished; a branch's base is its brief's | `history::project_view_counts_and_lists`, `history::worktree_brief_base_is_merge_target`, `history_diff::history_facts_match_bash` |
+| views 4 | `ai-ask` writes nothing, shows the published copy, caps each part, refuses names outside `[a-z0-9-]` | `ask::failures_exit_1_write_nothing`, `ask::context_shows_published_copy`, `ask::refusals_exit_2_no_call`, `ask_diff::context_matches_bash`, `ask_diff::refusals_match_bash` |
+| propose 1 | nothing applied automatically, nothing unblocked | `propose::draft_keeps_three_rejects_three` (a draft writes only the two proposal files), `g0_propose::review_to_done_through_a_proposal` (apply and unblock are two separate steps) |
+| propose 2 | edits checked in code; basenames looked up in the allowed set; `--apply` re-checks, all or nothing | `propose_engine::check_refusals`, `propose_engine::build_duplicate_basename_later_wins`, `propose_engine_diff::engine_matches_python`, `propose_diff::duplicate_basenames_match_bash`, `propose::apply_refuses_changed_files`, `interop_propose::*` |
+| propose 3 | launched detached with fds 7, 8 and 9 closed | 1c: the production `ProposalLauncher` and `test_propose_launch.sh` against the shims; `run_outcome_diff::slow_detached_proposal_is_waited_for` (1b-2) |
+| propose 4 | only UNSATISFIABLE and retries spent launch it | `run_outcome_diff::fail_with_retries_spent_to_review_and_launches_proposal`, `unsatisfiable_to_review_no_retry_change_launches_proposal`, `proposals_off_launches_nothing` (1b-2) |
+| propose 5 | proposal files carry no `.md`; orphans cleared on the next draft | `propose::orphans_cleared_and_none_proposal`, `propose_diff::orphans_match_bash` |
 
 ## Corrections to the starting tags
 

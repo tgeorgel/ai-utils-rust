@@ -370,28 +370,42 @@ fn cooldown_runner_not_called() {
     let hx = paragraph_fixture();
     hx.put(".auth-cooldown-stub", "");
     let marker = hx.t(".auth-cooldown-stub");
-    // Touched at the view's clock: inside the window.
-    std::fs::File::options()
-        .write(true)
-        .open(&marker)
-        .unwrap()
-        .set_modified(
-            std::time::SystemTime::UNIX_EPOCH
-                + std::time::Duration::from_secs(support::launcher::FIXED_EPOCH as u64),
-        )
-        .unwrap();
+    // The window (`auth_cooldown_min=30`) is judged on the view's clock
+    // (`FIXED_EPOCH`), whatever the wall clock says: the marker is moved,
+    // the clock stays.
+    let stamp = |min_before: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(
+                        support::launcher::FIXED_EPOCH as u64 - min_before * 60,
+                    ),
+            )
+            .unwrap();
+    };
+    for min_before in [0, 29] {
+        stamp(min_before);
+        let s = view(&hx, &Inv::view("demo"));
+        assert_eq!(
+            hx.call_count(),
+            0,
+            "a runner in cooldown must not be called ({min_before} min)"
+        );
+        assert!(
+            s.out()
+                .contains("no summary yet: runner 'stub' is in auth cooldown"),
+            "{}",
+            s.out()
+        );
+    }
+    // Past the window: called.
+    stamp(31);
     let s = view(&hx, &Inv::view("demo"));
-    assert_eq!(
-        hx.call_count(),
-        0,
-        "a runner in cooldown must not be called"
-    );
-    assert!(
-        s.out()
-            .contains("no summary yet: runner 'stub' is in auth cooldown"),
-        "{}",
-        s.out()
-    );
+    assert_eq!(hx.call_count(), 1, "{s:?}");
+    assert!(s.out().contains(FIRST), "{}", s.out());
 }
 
 #[test]

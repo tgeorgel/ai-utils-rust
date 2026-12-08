@@ -17,6 +17,11 @@
 //! command the recording mailer of `support::sched`; `promote_from` is the
 //! human's move out of `backlog-for-review/` or `suggestions/`.
 //!
+//! Proposals (`g0_propose`): with `drafts` on, the run's `ProposalLauncher`
+//! drafts in-process straight away (`propose::draft`, production: a
+//! detached `ai-propose`), on the same fake clock and the same stub response
+//! queue; off (the default), it only records the task name.
+//!
 //! Briefs (`g0_brief`): `decompose_once` is the unattended `ai-brief`
 //! launch, its spawner decomposing in-process straight away (production:
 //! a detached tmux session), on the same fake clock and the same stub
@@ -28,9 +33,11 @@ use ai_core::brief::launch::{BriefLaunch, BriefSpawner, LaunchDeps, LaunchOutcom
 use ai_core::ctx::Ctx;
 use ai_core::notify::Notifier;
 use ai_core::picker::Sessions;
-use ai_core::run::{RunArgs, RunDeps, RunOutcome, run};
+use ai_core::propose::{Mode, ProposeDeps};
+use ai_core::run::{ProposalLauncher, RunArgs, RunDeps, RunOutcome, run};
 use ai_core::scheduled::{JobsArgs, JobsDeps, JobsOutcome, jobs_run};
 use ai_core::sweep::{Claimed, Spawner, SweepArgs, SweepDeps, SweepOutcome, sweep};
+use ai_core::unblock::{UnblockOutcome, unblock};
 use ai_core::worktree::prune_isolated_worktrees;
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime};
 use std::cell::{Cell, RefCell};
@@ -134,6 +141,10 @@ pub struct G0 {
     /// Each sweep's stdout and stderr, in order.
     pub outputs: RefCell<Vec<(String, String)>>,
     pub proposals: Proposals,
+    /// The launcher drafts in-process (`g0_propose`); off by default.
+    pub drafts: Cell<bool>,
+    /// Each in-process draft's status, stdout and stderr, in order.
+    pub draft_outputs: RefCell<Vec<(u8, String, String)>>,
     pub notifications: LogNotifier,
     /// Every decomposition `decompose_once` started, in order.
     pub decompositions: RefCell<Vec<DecomposeOutcome>>,
@@ -167,7 +178,49 @@ impl BriefSpawner for Decomposer<'_> {
     }
 }
 
+/// `ai-task`'s `launch_proposal`: records the task, then (with `drafts`
+/// on) runs `ai-propose <task>` in-process.
+struct Drafter<'a>(&'a G0);
+impl ProposalLauncher for Drafter<'_> {
+    fn launch(&self, task_name: &str) {
+        let g = self.0;
+        g.proposals.launch(task_name);
+        if g.drafts.get() {
+            let o = g.propose(Mode::Draft, task_name);
+            g.draft_outputs.borrow_mut().push(o);
+        }
+    }
+}
+
 impl G0 {
+    /// `ai-propose [--apply|--context] <slug>` on the fake clock: status,
+    /// stdout, stderr.
+    pub fn propose(&self, mode: Mode, slug: &str) -> (u8, String, String) {
+        let deps = ProposeDeps {
+            notifier: &self.notifications,
+            now: &fake_now_fixed,
+            lock_wait: Duration::from_secs(5),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let rc = ai_core::propose::run(&self.ctx, mode, slug, &deps, &mut out, &mut err);
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+        (rc, text(out), text(err))
+    }
+
+    /// `ai-task --unblock <slug>`: outcome and stdout.
+    pub fn unblock(&self, slug: &str) -> (UnblockOutcome, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let o = unblock(
+            &self.ctx.tree,
+            slug,
+            Duration::from_secs(5),
+            &mut out,
+            &mut err,
+        );
+        assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
+        (o, String::from_utf8_lossy(&out).into_owned())
+    }
+
     /// A tree with `alpha` and `beta` as `script.sh` providers, the
     /// project `demo` (shared), and `config` after the common keys.
     pub fn new(config: &str, responses: &[(i32, Option<&str>, &str)]) -> G0 {
@@ -192,6 +245,8 @@ impl G0 {
             events: RefCell::new(Vec::new()),
             outputs: RefCell::new(Vec::new()),
             proposals: Proposals::default(),
+            drafts: Cell::new(false),
+            draft_outputs: RefCell::new(Vec::new()),
             notifications: LogNotifier::default(),
             decompositions: RefCell::new(Vec::new()),
             brief_outputs: RefCell::new(Vec::new()),
@@ -418,7 +473,7 @@ impl G0 {
         let now = || fake_now().1;
         let deps = RunDeps {
             notifier: &self.notifications,
-            proposals: &self.proposals,
+            proposals: &Drafter(self),
             now: &now,
             project_lock_wait: Some(Duration::from_secs(5)),
         };

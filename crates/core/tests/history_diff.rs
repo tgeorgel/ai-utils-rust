@@ -24,7 +24,8 @@ use std::fs;
 use std::time::{Duration, SystemTime};
 use support::diff::{lossy_prompts, same};
 use support::history::{
-    BASE, Hx, Inv, Side, assert_untouched, bash_side, both_sides, brief_b, rust_side, shell_tree,
+    BASE, C_LOCALE, Hx, Inv, Side, assert_untouched, bash_side, both_sides, brief_b, rust_side,
+    shell_tree,
 };
 use support::launcher::git_in;
 
@@ -44,17 +45,22 @@ fn compare(name: &str, hx: &Hx, invs: &[Inv]) -> Vec<Side> {
         .collect()
 }
 
-/// The bash side gets no locale variable: C locale.
+/// The bash side runs with `LC_ALL=C` and no other locale variable.
 fn c_locale(hx: &Hx) {
-    let cmd = hx.fx.command("ai-history", &[], &[]);
+    let cmd = hx.fx.command("ai-history", &[], C_LOCALE);
     let locale: Vec<_> = cmd
         .get_envs()
         .filter(|(k, v)| {
             let k = k.to_string_lossy();
             v.is_some() && (k == "LANG" || k.starts_with("LC_"))
         })
+        .map(|(k, v)| (k.to_owned(), v.unwrap().to_owned()))
         .collect();
-    assert!(locale.is_empty(), "{locale:?}");
+    assert_eq!(
+        locale,
+        [("LC_ALL".into(), "C".into())],
+        "the bash side's locale"
+    );
 }
 
 fn shell() -> Hx {
@@ -468,6 +474,11 @@ fn history_stand_matches_bash() {
     );
     assert!(!hx.t(".auth-cooldown-stub").exists());
     let marker = hx.t(".auth-cooldown-stub");
+    // Bash's `find -mmin` reads the wall clock, Rust `deps.now`
+    // (`FIXED_EPOCH`, in the past): a marker at the wall clock is in the
+    // window for both, but says nothing about the window's edge on the Rust
+    // side. That edge (29 min in, 31 min out, on the injected clock) is
+    // pinned by `history::cooldown_runner_not_called`.
     touch_at(&marker, SystemTime::now());
     let s = step(&hx, "cooldown", Inv::view("demo"), Some((0, None, "never")));
     assert!(
