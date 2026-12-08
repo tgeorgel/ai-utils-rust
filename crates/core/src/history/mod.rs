@@ -4,18 +4,20 @@
 //! every task file naming a project (`collect`), the project list
 //! (`facts::list`), and one project's NOW, RECENT and BRIEFS
 //! (`facts::print_facts`). Nothing here writes anything; the cached WHERE
-//! THINGS STAND paragraph (Task 5) is the script's only write.
+//! THINGS STAND paragraph (`stand`) is the script's only write.
 //!
 //! Bash cuts and pads bytes (C locale), so the text is handled as bytes:
 //! file names and file contents are never decoded where bash prints them.
 
 pub mod facts;
+pub mod stand;
 
 use crate::brief::text::{is_space, records};
 use crate::ctx::Ctx;
 use crate::project::{
     alias_of, canonical_project, project_files, project_isolation, project_working_dir_with_home,
 };
+use crate::run::io_text;
 use crate::scheduled::{concat, first_token};
 use crate::taskfile::{field_file, section};
 use crate::tree::Tree;
@@ -159,13 +161,30 @@ fn regular_files(dir: &Path, wanted: impl Fn(&[u8]) -> bool) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The index of the tree (bash's `ROW_P`, `ROW_W`, `ROW_F`).
-pub fn collect(ctx: &Ctx) -> Rows {
+/// The index of the tree (bash's `ROW_P`, `ROW_W`, `ROW_F`). A task file
+/// that cannot be read is skipped with one line on `err` (bash's awk dies
+/// on it and drops every later file, a departure); one that vanished
+/// between the listing and the read (a task moving queues) is skipped
+/// quietly.
+pub fn collect(ctx: &Ctx, err: &mut dyn Write) -> Rows {
     let t = &ctx.tree;
     let mut canon = Canon::new(t);
     let mut rows = Rows::default();
     let mut add = |rows: &mut Rows, path: PathBuf, place: Where| {
-        let Ok(content) = fs::read(&path) else { return };
+        let content = match fs::read(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    let _ = writeln!(
+                        err,
+                        "ai-history: cannot read {}: {}",
+                        path.display(),
+                        io_text(&e)
+                    );
+                }
+                return;
+            }
+        };
         let Some(raw) = index_token(&content).filter(|r| !r.is_empty()) else {
             return;
         };
@@ -352,7 +371,7 @@ fn brief_line(content: &[u8]) -> Option<&[u8]> {
         if want && line.first() == Some(&b'#') {
             return None;
         }
-        if want && line.iter().any(|&b| b != b' ' && b != b'\t') {
+        if want && facts::has_field(line) {
             return Some(line);
         }
     }
@@ -378,14 +397,16 @@ pub struct HistoryArgs<'a> {
 
 /// What `ai-history` talks to besides the tree.
 pub struct HistoryDeps<'a> {
-    /// The clock of the cache's `written:` line (Task 5).
+    /// The clock of the cache's `written:` line, and the one the auth
+    /// cooldown is judged against (`find -mmin`).
     pub now: &'a dyn Fn() -> DateTime<FixedOffset>,
-    /// `[ -t 2 ]`: print the "writing the summary" line (Task 5).
+    /// `[ -t 2 ]`: print the "writing the summary" line.
     pub stderr_tty: bool,
     pub palette: &'a Palette,
 }
 
-/// `ai-history`: 0, or 2 for a bad `-n`, or 1 for a project with no file.
+/// `ai-history`: 0, or 2 for a bad `-n`, or 1 for a project with no file;
+/// the paragraph view also stops where bash's errexit does (`stand::show`).
 pub fn run(
     ctx: &Ctx,
     args: &HistoryArgs,
@@ -399,7 +420,7 @@ pub fn run(
         return 2;
     }
     let recent = raw.parse::<usize>().unwrap_or(usize::MAX);
-    let rows = collect(ctx);
+    let rows = collect(ctx, err);
     let arg = args.project.unwrap_or("");
     if arg.is_empty() {
         return facts::list(ctx, &rows, deps.palette, out);
@@ -414,8 +435,15 @@ pub fn run(
     };
     facts::print_header(ctx, &p, deps.palette, out);
     if !args.facts_only {
-        // Task 5: WHERE THINGS STAND (the cached paragraph) goes here,
-        // between the header and the facts.
+        // `FACTS_PLAIN=$(…; print_facts)`: no colour, trailing newlines cut.
+        let mut plain = Vec::new();
+        facts::print_facts(ctx, &p, recent, raw, &Palette::plain(), &mut plain);
+        while plain.last() == Some(&b'\n') {
+            plain.pop();
+        }
+        if let Err(rc) = stand::show(ctx, &p, &plain, args.refresh, deps, out, err) {
+            return rc;
+        }
     }
     facts::print_facts(ctx, &p, recent, raw, deps.palette, out);
     0

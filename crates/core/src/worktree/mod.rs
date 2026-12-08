@@ -35,6 +35,11 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// [`git`]; with `optional_locks` false, as `GIT_OPTIONAL_LOCKS=0 git`
 /// (no index refresh is written by `git status`).
 fn git_locks(dir: &Path, args: &[&str], optional_locks: bool) -> Option<String> {
+    git_bytes(dir, args, optional_locks).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// [`git_locks`], stdout as bytes (for a caller that prints it verbatim).
+pub(crate) fn git_bytes(dir: &Path, args: &[&str], optional_locks: bool) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
     if !optional_locks {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
@@ -47,9 +52,7 @@ fn git_locks(dir: &Path, args: &[&str], optional_locks: bool) -> Option<String> 
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.status.success().then_some(out.stdout)
 }
 
 /// Shell `$(...)`: trailing newlines dropped.

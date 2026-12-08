@@ -7,7 +7,7 @@ use crate::brief::text::{is_space, records};
 use crate::ctx::Ctx;
 use crate::project::project_files;
 use crate::taskfile::field_file;
-use crate::worktree::{worktree_action_read_only, worktree_key};
+use crate::worktree::{git_bytes, worktree_action_read_only, worktree_key};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -15,7 +15,6 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// Suggestions named in NOW (`SUGGEST_SHOWN`).
 const SUGGEST_SHOWN: usize = 5;
@@ -58,15 +57,22 @@ fn percent_b(buf: &mut Vec<u8>, s: &[u8]) -> bool {
         }
         match c {
             b'c' => return true,
-            b'0' => {
+            b'0'..=b'7' => {
+                // `\0` takes up to three more octal digits, `\1`-`\7` up
+                // to two more (`\101` is `A`); the value wraps to a byte.
+                let (first, more) = if c == b'0' {
+                    (0, 3)
+                } else {
+                    (u32::from(c - b'0'), 2)
+                };
                 let n = s[i..]
                     .iter()
-                    .take(3)
+                    .take(more)
                     .take_while(|b| (b'0'..=b'7').contains(b))
                     .count();
                 let v = s[i..i + n]
                     .iter()
-                    .fold(0u32, |v, &d| v * 8 + u32::from(d - b'0'));
+                    .fold(first, |v, &d| v * 8 + u32::from(d - b'0'));
                 buf.push(v as u8);
                 i += n;
             }
@@ -107,13 +113,18 @@ fn percent_b(buf: &mut Vec<u8>, s: &[u8]) -> bool {
     false
 }
 
-/// One `printf` line ending in a `%b` argument: `head`, then `arg`
-/// expanded, then `\n` (unless `\c` stopped the output).
-fn line_b(buf: &mut Vec<u8>, head: &[u8], arg: &[u8]) {
+/// One `printf` with a `%b` argument: `head`, then `arg` expanded, then
+/// `tail` (unless `\c` stopped all further output).
+pub(super) fn printf_b(buf: &mut Vec<u8>, head: &[u8], arg: &[u8], tail: &[u8]) {
     buf.extend_from_slice(head);
     if !percent_b(buf, arg) {
-        buf.push(b'\n');
+        buf.extend_from_slice(tail);
     }
+}
+
+/// One `printf` line ending in a `%b` argument.
+fn line_b(buf: &mut Vec<u8>, head: &[u8], arg: &[u8]) {
+    printf_b(buf, head, arg, b"\n");
 }
 
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
@@ -186,7 +197,7 @@ pub(crate) fn when(name: &[u8]) -> Vec<u8> {
 }
 
 /// `_section`.
-fn section(buf: &mut Vec<u8>, pal: &Palette, title: &[u8]) {
+pub(super) fn section(buf: &mut Vec<u8>, pal: &Palette, title: &[u8]) {
     buf.extend_from_slice(&cat(&[
         b"\n",
         pal.bold.as_bytes(),
@@ -198,7 +209,7 @@ fn section(buf: &mut Vec<u8>, pal: &Palette, title: &[u8]) {
 }
 
 /// awk `NF` (default `FS`): a byte other than space and tab.
-fn has_field(line: &[u8]) -> bool {
+pub(super) fn has_field(line: &[u8]) -> bool {
     line.iter().any(|&b| b != b' ' && b != b'\t')
 }
 
@@ -373,25 +384,13 @@ pub fn print_header(ctx: &Ctx, p: &Project, pal: &Palette, out: &mut dyn Write) 
 }
 
 /// `git -C <dir> <args>`, stdout with trailing newlines dropped; `None`
-/// on any failure. `GIT_OPTIONAL_LOCKS=0` as bash sets it on its reads.
-fn git(dir: &Path, args: &[&str], no_locks: bool) -> Option<Vec<u8>> {
-    let mut cmd = Command::new("git");
-    if no_locks {
-        cmd.env("GIT_OPTIONAL_LOCKS", "0");
-    }
-    let out = cmd
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let mut v = out.stdout;
+/// on any failure. `optional_locks` false is bash's `GIT_OPTIONAL_LOCKS=0`.
+fn git(dir: &Path, args: &[&str], optional_locks: bool) -> Option<Vec<u8>> {
+    let mut v = git_bytes(dir, args, optional_locks)?;
     while v.last() == Some(&b'\n') {
         v.pop();
     }
-    out.status.success().then_some(v)
+    Some(v)
 }
 
 /// The worktree keys of `files`, counted (`worktree_key`; a task with no
@@ -416,7 +415,7 @@ fn branches(p: &Project, pal: &Palette, buf: &mut Vec<u8>) {
     let Some(wd) = p.wd.as_ref().filter(|w| w.is_absolute()) else {
         return;
     };
-    let top = git(wd, &["rev-parse", "--show-toplevel"], false).unwrap_or_default();
+    let top = git(wd, &["rev-parse", "--show-toplevel"], true).unwrap_or_default();
     if top.is_empty() {
         return;
     }
@@ -430,7 +429,7 @@ fn branches(p: &Project, pal: &Palette, buf: &mut Vec<u8>) {
             "--format=%(refname:short)",
             "refs/heads/ai/",
         ],
-        true,
+        false,
     )
     .unwrap_or_default();
     for line in refs.split(|&b| b == b'\n') {

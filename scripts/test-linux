@@ -63,7 +63,7 @@ exec docker run --rm \
           worktree_life:case_10_teardown_e run_landing_diff:landing_remove_refused_rust \
           run_work:unreadable_task_file_aborts_before_the_agent \
           propose_diff:propose_nonroot_matches_bash ask_diff:ask_nonroot_matches_bash \
-          history_diff:history_nonroot_unreadable_task; do
+          history_diff:history_nonroot_unreadable_task history_diff:history_nonroot_cache; do
         bin=$(sed -n "s|^ *Executable tests/${pair%%:*}\.rs (\(.*\))\$|\1|p" "$built")
         [ -n "$bin" ] || { echo "test-linux: no binary for ${pair%%:*}" >&2; exit 1; }
         out=$(setpriv --reuid=65534 --regid=65534 --clear-groups env HOME="$home" \

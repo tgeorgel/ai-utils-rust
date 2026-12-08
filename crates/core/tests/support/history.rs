@@ -5,18 +5,28 @@
 //! serves both, and both read the same directory order.
 //!
 //! The bash side runs a copy of `reference/ai-utils/ai-history` next to
-//! `lib.sh`, `providers/stub.sh` (`script.sh`) and `config`, with `HOME`
-//! the fixture root, from an empty working directory.
+//! `lib.sh`, `providers/stub.sh` (`script.sh` plus the working-directory
+//! hook of `support::propose`) and `config`, with `HOME` the fixture root,
+//! from an empty working directory, in the fixture environment
+//! (`Fixture::command`: cleared, so no `LANG`/`LC_*` and bash runs in the
+//! C locale, `TZ=UTC`, `date` at `FIXED_EPOCH`).
+//!
+//! The paragraph view writes `.history/`; a comparison runs bash, records
+//! its side, puts `.history/` and the call log back as they were, then runs
+//! Rust on the same tree with the same scripted answers.
 
-use super::launcher::{Fixture, git_in};
-use super::propose::{Bytes, mask_root};
+use super::launcher::{FIXED_EPOCH, Fixture, git_in};
+use super::propose::{Bytes, Call, WORKDIR_HOOK, calls_of, mask_root};
 use ai_core::history::{HistoryArgs, HistoryDeps, Palette, run};
+use chrono::{DateTime, FixedOffset};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 /// `test_history.sh`'s config, on the `stub` runner.
 pub const BASE: &str = "default_runner=nonexistent\nhistory_runner=stub\nauth_cooldown_min=30\n";
@@ -60,6 +70,9 @@ impl Hx {
         )
         .expect("copy ai-history");
         fx.script_provider("stub");
+        let stub = fx.root().join("app/providers/stub.sh");
+        let mut f = fs::OpenOptions::new().append(true).open(stub).unwrap();
+        std::io::Write::write_all(&mut f, WORKDIR_HOOK.as_bytes()).unwrap();
         fs::remove_dir_all(fx.tasks().join("inbox")).unwrap();
         fs::create_dir_all(fx.root().join("cwd")).unwrap();
         let cfg = fx.config(cfg);
@@ -99,6 +112,38 @@ impl Hx {
 
     pub fn call_count(&self) -> usize {
         self.fx.calls().len()
+    }
+
+    /// Rewrites `app/config` (and the Rust side's copy).
+    pub fn set_config(&mut self, cfg: &str) {
+        self.cfg = self.fx.config(cfg);
+    }
+
+    /// Scripts the answer of call `n`: status, optional stderr line, bytes.
+    pub fn respond(&self, n: usize, rc: i32, stderr: Option<&str>, text: impl AsRef<[u8]>) {
+        let mut body = format!("rc={rc}\n").into_bytes();
+        if let Some(e) = stderr {
+            body.extend_from_slice(format!("stderr={e}\n").as_bytes());
+        }
+        body.extend_from_slice(text.as_ref());
+        fs::write(self.root().join(format!("script/responses/{n}")), body).unwrap();
+    }
+
+    /// Scripts the next call.
+    pub fn answer(&self, rc: i32, stderr: Option<&str>, text: impl AsRef<[u8]>) {
+        self.respond(self.call_count() + 1, rc, stderr, text);
+    }
+
+    /// Forgets every recorded call (the answers stay scripted).
+    pub fn clear_calls(&self) {
+        let dir = self.root().join("script/calls");
+        fs::remove_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+    }
+
+    /// `<tasks>/.history/<project>.md`.
+    pub fn cache(&self, project: &str) -> PathBuf {
+        self.t(&format!(".history/{project}.md"))
     }
 
     pub fn ctx(&self) -> ai_core::ctx::Ctx {
@@ -222,8 +267,13 @@ pub struct Inv {
     /// `-n`'s value, when given.
     pub n: Option<String>,
     pub facts: bool,
-    /// Stdout is a terminal, colours from the marker `tput` (`MARKERS`).
+    pub refresh: bool,
+    /// Stdout and stderr are a terminal, colours from the marker `tput`
+    /// (`MARKERS`).
     pub tty: bool,
+    /// The Rust side's clock; `FIXED_EPOCH` (UTC) when unset, as bash's
+    /// `date` shim.
+    pub now: Option<DateTime<FixedOffset>>,
 }
 
 impl Inv {
@@ -232,8 +282,21 @@ impl Inv {
             project: None,
             n: None,
             facts: false,
+            refresh: false,
             tty: false,
+            now: None,
         }
+    }
+    /// The project view: the paragraph, then the facts.
+    pub fn view(project: &str) -> Inv {
+        Inv {
+            project: Some(project.to_owned()),
+            ..Inv::list()
+        }
+    }
+    pub fn refresh(mut self) -> Inv {
+        self.refresh = true;
+        self
     }
     pub fn facts(project: &str) -> Inv {
         Inv {
@@ -257,6 +320,9 @@ impl Inv {
         }
         if self.facts {
             v.push("--facts".to_owned());
+        }
+        if self.refresh {
+            v.push("--refresh".to_owned());
         }
         if let Some(n) = &self.n {
             v.push("-n".to_owned());
@@ -294,12 +360,15 @@ pub fn markers() -> Palette {
     }
 }
 
-/// One invocation's output, masked.
+/// One invocation's output, masked, the calls it made, and `.history/`
+/// after it (relative name to bytes and mode).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Side {
     pub stdout: Bytes,
     pub stderr: Bytes,
     pub status: i32,
+    pub calls: Vec<Call>,
+    pub history: BTreeMap<String, (Bytes, u32)>,
 }
 
 impl Side {
@@ -358,11 +427,32 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Every file under `tasks/.history/`: bytes and mode.
+pub fn history_files(hx: &Hx) -> BTreeMap<String, (Bytes, u32)> {
+    let Ok(rd) = fs::read_dir(hx.t(".history")) else {
+        return BTreeMap::new();
+    };
+    rd.flatten()
+        .map(|e| {
+            let meta = fs::symlink_metadata(e.path()).unwrap();
+            (
+                e.file_name().as_bytes().escape_ascii().to_string(),
+                (
+                    Bytes(fs::read(e.path()).unwrap_or_default()),
+                    meta.permissions().mode() & 0o7777,
+                ),
+            )
+        })
+        .collect()
+}
+
 fn side(hx: &Hx, stdout: &[u8], stderr: &[u8], status: i32) -> Side {
     Side {
         stdout: mask_root(hx.root(), stdout),
         stderr: mask_root(hx.root(), stderr),
         status,
+        calls: calls_of(&hx.fx),
+        history: history_files(hx),
     }
 }
 
@@ -408,28 +498,122 @@ pub fn bash_side(hx: &Hx, inv: &Inv) -> Side {
     )
 }
 
-/// `history::run` on the same invocation: the plain palette, or the marker
-/// palette under `tty` (stdout and stderr then read as one transcript).
+/// A writer into a buffer shared by stdout and stderr: a terminal
+/// transcript keeps the order the two streams were written in.
+#[derive(Clone, Default)]
+struct Shared(Rc<RefCell<Vec<u8>>>);
+
+impl std::io::Write for Shared {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `history::run` on the same invocation: the plain palette, or under
+/// `tty` the marker palette with stdout and stderr one transcript.
 pub fn rust_side(hx: &Hx, inv: &Inv) -> Side {
     let ctx = hx.ctx();
     let args = HistoryArgs {
         project: inv.project.as_deref(),
         recent_raw: inv.n.as_deref().unwrap_or("15"),
         facts_only: inv.facts,
-        refresh: false,
+        refresh: inv.refresh,
     };
     let palette = if inv.tty { markers() } else { Palette::plain() };
-    let now = || chrono::Utc::now().fixed_offset();
+    let fixed = inv.now.unwrap_or_else(|| {
+        DateTime::from_timestamp(FIXED_EPOCH, 0)
+            .unwrap()
+            .fixed_offset()
+    });
+    let now = move || fixed;
     let deps = HistoryDeps {
         now: &now,
-        stderr_tty: false,
+        stderr_tty: inv.tty,
         palette: &palette,
     };
+    if inv.tty {
+        let sink = Shared::default();
+        let (mut out, mut err) = (sink.clone(), sink.clone());
+        let rc = run(&ctx, &args, &deps, &mut out, &mut err);
+        let transcript = sink.0.borrow().clone();
+        return side(hx, &transcript, b"", i32::from(rc));
+    }
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let rc = run(&ctx, &args, &deps, &mut out, &mut err);
-    if inv.tty {
-        out.extend_from_slice(&err);
-        return side(hx, &out, b"", i32::from(rc));
-    }
     side(hx, &out, &err, i32::from(rc))
+}
+
+/// `snapshot` without `.history/` (the paragraph view's one write).
+pub fn snapshot_outside(hx: &Hx) -> Snap {
+    snapshot(hx)
+        .into_iter()
+        .filter(|(k, _)| k != ".history" && !k.starts_with(".history/"))
+        .collect()
+}
+
+/// `.history/` as it is now: `None` when absent; else each entry's name,
+/// bytes and mode.
+pub type Saved = Option<Vec<(PathBuf, Vec<u8>, u32)>>;
+
+pub fn save_history(hx: &Hx) -> Saved {
+    let rd = fs::read_dir(hx.t(".history")).ok()?;
+    Some(
+        rd.flatten()
+            .map(|e| {
+                let mode = e.metadata().unwrap().permissions().mode();
+                (
+                    PathBuf::from(e.file_name()),
+                    fs::read(e.path()).unwrap(),
+                    mode,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Puts `.history/` back as `saved` had it.
+pub fn restore_history(hx: &Hx, saved: &Saved) {
+    let dir = hx.t(".history");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    if let Some(files) = saved {
+        fs::create_dir_all(&dir).unwrap();
+        for (name, bytes, mode) in files {
+            let p = dir.join(name);
+            fs::write(&p, bytes).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).unwrap();
+        }
+    }
+}
+
+/// Panics when `f` changed anything under `tasks/` outside `.history/`
+/// (bytes, mode, mtime): no task file, no cooldown marker.
+pub fn assert_only_history<T>(hx: &Hx, what: &str, f: impl FnOnce() -> T) -> T {
+    let before = snapshot_outside(hx);
+    let r = f();
+    pretty_assertions::assert_eq!(
+        before,
+        snapshot_outside(hx),
+        "{what}: ai-history wrote outside .history/"
+    );
+    r
+}
+
+/// The paragraph view on both sides of ONE tree: bash first (its calls
+/// counted from 1), then `.history/` and the call log put back and Rust
+/// run with the same scripted answers. Returns (bash, rust); the tree is
+/// left as Rust left it.
+pub fn both_sides(hx: &Hx, inv: &Inv, what: &str) -> (Side, Side) {
+    let saved = save_history(hx);
+    hx.clear_calls();
+    let bash = assert_only_history(hx, what, || bash_side(hx, inv));
+    restore_history(hx, &saved);
+    hx.clear_calls();
+    let rust = assert_only_history(hx, what, || rust_side(hx, inv));
+    (bash, rust)
 }
