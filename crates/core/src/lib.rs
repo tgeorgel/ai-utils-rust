@@ -6,6 +6,7 @@ pub mod brief;
 pub mod config;
 pub mod ctx;
 pub mod eval;
+pub mod history;
 pub mod job;
 pub mod locks;
 pub mod notify;

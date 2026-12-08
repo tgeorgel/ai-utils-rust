@@ -21,6 +21,7 @@ pub mod diff;
 pub mod eval;
 pub mod g0;
 pub mod gitrepo;
+pub mod history;
 pub mod launcher;
 pub mod propose;
 pub mod run;

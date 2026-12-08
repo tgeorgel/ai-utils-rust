@@ -29,7 +29,17 @@ pub const WORKTREE_DIRNAME: &str = ".ai-worktrees";
 
 /// Runs git in `dir`; stdout on success, `None` on any failure.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    git_locks(dir, args, true)
+}
+
+/// [`git`]; with `optional_locks` false, as `GIT_OPTIONAL_LOCKS=0 git`
+/// (no index refresh is written by `git status`).
+fn git_locks(dir: &Path, args: &[&str], optional_locks: bool) -> Option<String> {
+    let mut cmd = Command::new("git");
+    if !optional_locks {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    let out = cmd
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -101,8 +111,13 @@ pub fn worktree_gitdir(wt: &Path) -> Option<PathBuf> {
 
 /// `worktree_registered`: git lists `wt` as a worktree of the repo at `top`.
 pub fn worktree_registered(top: &Path, wt: &Path) -> bool {
+    registered_with(top, wt, true)
+}
+
+fn registered_with(top: &Path, wt: &Path, optional_locks: bool) -> bool {
     let want = format!("worktree {}", wt.to_string_lossy());
-    git(top, &["worktree", "list", "--porcelain"]).is_some_and(|out| out.lines().any(|l| l == want))
+    git_locks(top, &["worktree", "list", "--porcelain"], optional_locks)
+        .is_some_and(|out| out.lines().any(|l| l == want))
 }
 
 /// `worktree_owner`: contents of `<gitdir>/ai-owner`, empty when none.
@@ -118,10 +133,15 @@ pub fn worktree_owner(wt: &Path) -> String {
 /// `worktree_dirty`: porcelain lines not listed in `<gitdir>/ai-setup-paths`.
 /// `Some` when dirty. An unreadable status counts as dirty (`Some("")`).
 pub fn worktree_dirty(wt: &Path) -> Option<String> {
+    dirty_with(wt, true)
+}
+
+fn dirty_with(wt: &Path, optional_locks: bool) -> Option<String> {
     let Some(gitdir) = worktree_gitdir(wt) else {
         return Some(String::new());
     };
-    let Some(st) = git(wt, &["status", "--porcelain", "--untracked-files=normal"]) else {
+    let status = ["status", "--porcelain", "--untracked-files=normal"];
+    let Some(st) = git_locks(wt, &status, optional_locks) else {
         return Some(String::new());
     };
     let skip: Vec<String> = std::fs::read(gitdir.join("ai-setup-paths"))
@@ -298,9 +318,32 @@ pub fn worktree_action(
     n_live: usize,
     n_review: usize,
 ) -> &'static str {
+    action_with(top, key, base, n_live, n_review, true)
+}
+
+/// `GIT_OPTIONAL_LOCKS=0 worktree_action …` (`ai-history`): the same
+/// answer, and no git call takes an optional lock.
+pub fn worktree_action_read_only(
+    top: &Path,
+    key: &str,
+    base: &str,
+    n_live: usize,
+    n_review: usize,
+) -> &'static str {
+    action_with(top, key, base, n_live, n_review, false)
+}
+
+fn action_with(
+    top: &Path,
+    key: &str,
+    base: &str,
+    n_live: usize,
+    n_review: usize,
+    locks: bool,
+) -> &'static str {
     let base = if base.is_empty() { "HEAD" } else { base };
     let wt = concat(&concat(top, WORKTREE_DIRNAME), key);
-    let has_wt = worktree_registered(top, &wt);
+    let has_wt = registered_with(top, &wt, locks);
     if n_review > 0 {
         return "fix";
     }
@@ -308,7 +351,7 @@ pub fn worktree_action(
         return "wait";
     }
     if has_wt {
-        return if worktree_dirty(&wt).is_some() {
+        return if dirty_with(&wt, locks).is_some() {
             "commit"
         } else {
             "prune"

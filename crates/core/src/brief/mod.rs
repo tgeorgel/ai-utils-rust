@@ -8,4 +8,4 @@ pub mod launch;
 pub mod lint;
 pub mod prompt;
 pub mod stamp;
-mod text;
+pub(crate) mod text;

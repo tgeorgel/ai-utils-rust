@@ -52,7 +52,7 @@ exec docker run --rm \
       cargo test -p ai-core --no-run --test worktree_life_diff --test run_landing_diff --test brief_run_diff \
         --test brief_launch --test scheduled_diff --test scheduled_agent_diff --test scheduled_routes_diff \
         --test scheduled_monitor_diff --test scheduled_planner_diff --test agents_diff \
-        --test worktree_life --test run_work --test propose_diff --test ask_diff 2> "$built" \
+        --test worktree_life --test run_work --test propose_diff --test ask_diff --test history_diff 2> "$built" \
         || { cat "$built"; exit 1; }
       for pair in worktree_life_diff:case_10_teardown_e run_landing_diff:landing_remove_refused \
           brief_run_diff:archive_not_writable_aborts brief_run_diff:restore_not_writable_aborts \
@@ -62,7 +62,8 @@ exec docker run --rm \
           scheduled_planner_diff:planner_nonroot_matches_bash agents_diff:agents_nonroot_matches_bash \
           worktree_life:case_10_teardown_e run_landing_diff:landing_remove_refused_rust \
           run_work:unreadable_task_file_aborts_before_the_agent \
-          propose_diff:propose_nonroot_matches_bash ask_diff:ask_nonroot_matches_bash; do
+          propose_diff:propose_nonroot_matches_bash ask_diff:ask_nonroot_matches_bash \
+          history_diff:history_nonroot_unreadable_task; do
         bin=$(sed -n "s|^ *Executable tests/${pair%%:*}\.rs (\(.*\))\$|\1|p" "$built")
         [ -n "$bin" ] || { echo "test-linux: no binary for ${pair%%:*}" >&2; exit 1; }
         out=$(setpriv --reuid=65534 --regid=65534 --clear-groups env HOME="$home" \

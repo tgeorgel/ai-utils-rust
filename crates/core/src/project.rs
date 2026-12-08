@@ -40,7 +40,7 @@ pub(crate) fn sanitise(raw: &str) -> String {
 
 /// `"$PROJECTS_DIR"/*.md`: regular files (symlinks followed), no dotfiles,
 /// sorted bytewise (bash glob order in the C locale).
-fn project_files(tree: &Tree) -> Vec<(String, PathBuf)> {
+pub(crate) fn project_files(tree: &Tree) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(tree.projects()) else {
         return Vec::new();
     };
@@ -88,7 +88,7 @@ pub fn canonical_project(tree: &Tree, raw: &str) -> Option<String> {
 
 /// `sed -E 's/^[[:space:]]*-[[:space:]]*//; s/`//g; s/^[[:space:]]+//; s/[[:space:]]+$//'`,
 /// lowercased.
-fn alias_of(line: &str) -> String {
+pub(crate) fn alias_of(line: &str) -> String {
     let s = line.trim_start_matches(is_space);
     let s = match s.strip_prefix('-') {
         Some(rest) => rest.trim_start_matches(is_space),
