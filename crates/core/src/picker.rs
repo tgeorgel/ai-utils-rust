@@ -182,7 +182,7 @@ pub fn select_candidate(
             );
             continue;
         };
-        if let Err(e) = load_provider(&r, Some(&providers_dir), &ctx.cfg) {
+        if let Err(e) = load_provider(&r, Some(&providers_dir), &ctx.cfg, ctx.cli_path.as_deref()) {
             let _ = writeln!(err, "{e}");
             continue;
         }

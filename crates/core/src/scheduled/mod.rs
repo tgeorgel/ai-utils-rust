@@ -329,7 +329,12 @@ pub(super) fn agent_call(
     err: &mut dyn Write,
 ) -> Answer {
     let (slug, runner) = (job.slug.as_str(), job.runner.as_str());
-    let provider = match load_provider(runner, Some(&providers_dir(ctx)), &ctx.cfg) {
+    let provider = match load_provider(
+        runner,
+        Some(&providers_dir(ctx)),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    ) {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "{e}");
@@ -615,7 +620,7 @@ pub fn jobs_run(
 
         // A template stamps this runner onto a task: one with no provider
         // would make work no run can claim.
-        if load_provider(&runner, Some(&providers), &ctx.cfg).is_err() {
+        if load_provider(&runner, Some(&providers), &ctx.cfg, ctx.cli_path.as_deref()).is_err() {
             log(
                 out,
                 &format!(

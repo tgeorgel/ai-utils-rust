@@ -198,7 +198,12 @@ fn generate(
     if cooldown_active(ctx, runner, SystemTime::from((deps.now)())) {
         return Err(format!("runner '{runner}' is in auth cooldown"));
     }
-    let Ok(provider) = load_provider(runner, Some(&providers_dir(ctx)), &ctx.cfg) else {
+    let Ok(provider) = load_provider(
+        runner,
+        Some(&providers_dir(ctx)),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    ) else {
         return Err(format!("runner '{runner}' has no usable provider"));
     };
     let model = provider.model_alias(ctx.cfg.get("history_model").unwrap_or(""));

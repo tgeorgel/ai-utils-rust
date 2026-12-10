@@ -20,16 +20,16 @@ run only with `AIU_BASHREF=1` (`scripts/test-linux` sets it).
 | `test_dependency_locations.py` | white-box | sources `lib.sh`, calls `blocked_inbox_tasks` | 1b-1 |
 | `test_propose_launch.sh` | black-box | `ai-task` launching a detached `ai-propose` after grading | 1c (black-box against the shims; its `9>&-` property is the close-on-exec guarantee of the production `ProposalLauncher`, pinned by a 1c test) |
 | `test_propose.sh` | black-box | `ai-propose` | 1b-6 (done; per-group owners below); the file itself runs against the shims in 1c |
-| `test_codex.py` | mixed | white-box: codex provider functions through `lib.sh`; black-box: `ai-eval` | covered by the shell provider, which sources the real provider files; run as-is in 1c |
-| `test_claude_auth.sh` | white-box | sources `providers/claude.sh`, calls `ai_is_auth_failure` | covered by the shell provider, which sources the real provider files; run as-is in 1c |
+| `test_codex.py` | mixed | white-box: codex provider functions through `lib.sh`; black-box: `ai-eval` | 1b-7 (done; per-method owners below), on the compiled `codex`; the file itself runs against the shims in 1c |
+| `test_claude_auth.sh` | white-box | sources `providers/claude.sh`, calls `ai_is_auth_failure` | 1b-7 (done): its four checks on the compiled `claude`, `providers::test_claude_auth_ported`; the auth corpus against `claude.sh` in `provider_claude_diff`; the file itself runs against the shims in 1c |
 | `test_worktree.sh` | white-box | sources `lib.sh`, worktree helpers | 1b-3 (done; per-case owners below) |
 | `test_brief_criteria.py` | mixed | white-box: cuts `brief_criteria_issues` from `ai-brief`; black-box: `ai-brief --run` | 1b-4 (done; per-test owners below); the file itself runs against the shims in 1c |
 | `test_criteria_lint.sh` | white-box | cuts `lint_task_criteria` from `ai-brief` | 1b-4 (done; per-block owners below) |
 | `test_operator_routes.py` | black-box | `ai-scheduled --force`, operator routes | 1b-5 (done; per-test owners below); the file itself runs against the shims in 1c |
 | `test_agents_view.sh` | mixed | white-box: sources `lib.sh` for `schedule_period_sec`, `agent_memory_summary`; black-box: `dtask` AGENTS section | `schedule_period_sec`: done in 1a (`job_diff::schedule_period_matches_bash`); 1c (`agent_memory_summary` and the `dtask` output, with `ai status`) |
 | `test_review_views.sh` | black-box | `dtask` rows and SUGGESTIONS | 1c (`ai status`) |
-| `test_ask.sh` | black-box | `ai-ask` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7; the file itself runs against the shims in 1c |
-| `test_history.sh` | mixed | black-box: `ai-history`; one white-box case sources `lib.sh` and cuts `_canon` from `ai-history` to compare it with `canonical_project` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7; the file itself runs against the shims in 1c |
+| `test_ask.sh` | black-box | `ai-ask` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7 (done: `ask_diff::ask_vendor_codex_matches_bash`); the file itself runs against the shims in 1c |
+| `test_history.sh` | mixed | black-box: `ai-history`; one white-box case sources `lib.sh` and cuts `_canon` from `ai-history` to compare it with `canonical_project` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7 (done: `history_diff::history_vendor_codex_matches_bash`); the file itself runs against the shims in 1c |
 | `test_dashboard.py` | black-box | `dashboard_view.py`, the curses viewer `dtask -w` execs | 1c (`ai status --watch`) |
 
 ## `test_worktree.sh`, case by case
@@ -210,6 +210,25 @@ pass of `scripts/test-linux`), and the difflib and JSON ports
 (`propose_engine::difflib_matches_python`, `pyjson_matches_python`,
 `propose_engine_diff::difflib_bulk_matches_python`).
 
+## `test_codex.py`, method by method
+
+Each method of `reference/ai-utils/tests/test_codex.py` and the Rust tests
+that own it, on the compiled `codex` (`crates/core/tests/provider_grok_codex.rs`,
+macOS and Linux; the fake CLI is `tests/support/fakecli.rs`). The function
+outputs are also compared with `providers/codex.sh` over a corpus in
+`provider_grok_codex_diff` (`AIU_BASHREF=1`).
+
+| Method | Rust tests |
+|---|---|
+| `test_final_message_and_usage` | `codex_final_message_and_usage` |
+| `test_incomplete_failed_and_malformed_are_empty` | `codex_incomplete_failed_and_malformed_are_empty` |
+| `test_new_turn_does_not_reuse_old_answer` | `codex_new_turn_does_not_reuse_old_answer` |
+| `test_auth_errors_only_not_agent_or_tool_output` | `codex_auth_errors_only_not_agent_or_tool_output`, `codex_auth_pattern_is_verbatim`, `codex_auth_scans_after_command_substitution` |
+| `test_invocation_quoting_streams_status_and_shell_options` | `codex_invocation_quoting_streams_status`, `codex_timeout_is_124` (the shell-option checks have no Rust counterpart: nothing is sourced) |
+| `test_missing_usage_and_model_passthrough` | `codex_missing_usage_and_model_passthrough` |
+| `test_evaluator_accepts_provider_result_and_defers_auth` | `codex_evaluator_accepts_provider_result_and_defers_auth` (`eval::evaluate` with `--runner codex`, resolved compiled-first) |
+| `test_project_instruction_resolution` | `codex_project_instruction_resolution` (checked on the grading prompt the fake reads, which embeds `project_instructions`) |
+
 ## `test_ask.sh`, group by group
 
 Each group of `reference/ai-utils/tests/test_ask.sh` and the Rust tests that
@@ -218,7 +237,10 @@ vendor provider; `ask.rs` ports each group on `ask::run` with the stub
 provider (`script.sh`: auth failure via its `stderr=` line), and
 `ask_diff` runs bash's `ai-ask` against Rust on the same stub
 (`AIU_BASHREF=1`). The vendor-provider path (the fake CLI, its JSONL
-events, its auth wording) is owned by 1b-7 (compiled providers). `-h`, an
+events, its auth wording) is `ask_diff::ask_vendor_codex_matches_bash`
+(1b-7): the file's own setup, `providers/codex.sh` for bash and the
+compiled `codex` for Rust, one fake `codex` binary for both (an answer,
+`FAKE_EMPTY` with `Please run codex login`, a cooldown marker). `-h`, an
 unknown option, `--` and the terminal checks (`[ -t 0 ]` before reading the
 question from stdin, `[ -t 2 ]` for the `asking …` line) are the
 `agent:ask` command's (1c); `core` receives them as `stdin: Option<reader>`
@@ -230,8 +252,8 @@ and `stderr_tty`.
 | refusals | unknown agent, a path as agent name, no question: exit 2, no call | `ask::refusals_exit_2_no_call`, `ask_diff::refusals_match_bash` |
 | `--context` | charter, published copy over the draft, never-published routine, ledger line, report, capped snapshot; no call | `ask::context_shows_published_copy`, `ask_diff::context_matches_bash`, `ask_diff::errexit_routine_matches_bash` |
 | a question, by argument and by stdin | one call, the answer printed, question, context and grounding rule in the prompt | `ask::question_by_argument_and_stdin`, `ask::stdin_read_only_where_bash_reads_it`, `ask::usage_and_prompt_derive_from_reference`, `ask_diff::questions_match_bash`, `ask_diff::tty_line_matches_bash` |
-| failures | auth failure and empty answer exit 1, no cooldown marker, nothing written | `ask::failures_exit_1_write_nothing`, `ask_diff::call_failures_match_bash`, `ask_diff::ask_nonroot_matches_bash` (non-root pass) |
-| cooldown | a runner in cooldown is not called | `ask::cooldown_runner_not_called`, `ask_diff::call_failures_match_bash` |
+| failures | auth failure and empty answer exit 1, no cooldown marker, nothing written | `ask::failures_exit_1_write_nothing`, `ask_diff::call_failures_match_bash`, `ask_diff::ask_nonroot_matches_bash` (non-root pass), `ask_diff::ask_vendor_codex_matches_bash` (vendor path) |
+| cooldown | a runner in cooldown is not called | `ask::cooldown_runner_not_called`, `ask_diff::call_failures_match_bash`, `ask_diff::ask_vendor_codex_matches_bash` (vendor path) |
 
 ## `test_history.sh`, group by group
 
@@ -240,7 +262,9 @@ that own it. As for `test_ask.sh`, the bash file's paragraph comes from a
 fake vendor CLI: `history.rs` ports each group with the stub provider and
 `history_diff` compares bash's `ai-history` against Rust on it
 (`AIU_BASHREF=1`, bash under `LC_ALL=C`); the vendor-provider path is
-1b-7's. `-h`, an unknown option (`--bogus`), the colour palette
+`history_diff::history_vendor_codex_matches_bash` (1b-7), set up as for
+`test_ask.sh` (an answer, a refresh hitting `Please run codex login`, a
+cooldown marker). `-h`, an unknown option (`--bogus`), the colour palette
 (`NO_COLOR`, `[ -t 1 ]`, `tput`) and `[ -t 2 ]` are the `project:history`
 command's (1c); `core` receives a `Palette` and `stderr_tty`.
 
@@ -251,7 +275,7 @@ command's (1c); `core` receives a `Palette` and `stderr_tty`.
 | refusals | unknown project, `-n 0` (`--bogus`: 1c) | `history::refusals`, `history_diff::history_facts_match_bash` |
 | the alias table agrees with `canonical_project` | `_canon` against `canonical_project` over the file's tokens | `history::canon_agrees_with_canonical_project` |
 | read-only without the paragraph | `--facts` and the listing write nothing and call nothing | `history::facts_write_nothing_no_call`, every `history_diff` comparison (tree snapshot), `history_diff::history_worktree_reads_take_no_lock` |
-| WHERE THINGS STAND | first view calls once and caches; unchanged reuses; `--refresh` calls; a new task rewrites; a failed refresh keeps the cache, marked STALE; auth failure writes no marker; a runner in cooldown is not called; no cache and no answer says so (exit 0) | `history::first_view_calls_once_and_caches`, `unchanged_project_reuses_cache`, `refresh_calls_again`, `new_task_rewrites`, `failed_refresh_keeps_cache_marked_stale`, `auth_failure_no_cooldown_marker`, `cooldown_runner_not_called`, `no_cache_no_answer_says_so`, `fingerprint_matches_sha256sum`, `prompt_derives_from_reference`; `history_diff::history_stand_matches_bash`, `history_diff::cache_shared_with_bash`, `history_diff::history_nonroot_cache` (non-root pass) |
+| WHERE THINGS STAND | first view calls once and caches; unchanged reuses; `--refresh` calls; a new task rewrites; a failed refresh keeps the cache, marked STALE; auth failure writes no marker; a runner in cooldown is not called; no cache and no answer says so (exit 0) | `history::first_view_calls_once_and_caches`, `unchanged_project_reuses_cache`, `refresh_calls_again`, `new_task_rewrites`, `failed_refresh_keeps_cache_marked_stale`, `auth_failure_no_cooldown_marker`, `cooldown_runner_not_called`, `no_cache_no_answer_says_so`, `fingerprint_matches_sha256sum`, `prompt_derives_from_reference`; `history_diff::history_stand_matches_bash`, `history_diff::cache_shared_with_bash`, `history_diff::history_nonroot_cache` (non-root pass), `history_diff::history_vendor_codex_matches_bash` (vendor path) |
 | empty tree | prints nothing, exit 0 | `history::empty_tree_prints_nothing`, `history_diff::history_facts_match_bash` (case `empty tree`) |
 
 ## `CLAUDE.md`: views for the human and fix proposals

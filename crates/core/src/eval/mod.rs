@@ -266,7 +266,12 @@ fn grade(
     };
     // A runner that cannot be loaded is a configuration fault: 3, never 1.
     // The executor's providers directory (`$HOME` is `Ctx::home`).
-    let provider = match load_provider(&runner, Some(&crate::picker::providers_dir(ctx)), cfg) {
+    let provider = match load_provider(
+        &runner,
+        Some(&crate::picker::providers_dir(ctx)),
+        cfg,
+        ctx.cli_path.as_deref(),
+    ) {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "{e}");

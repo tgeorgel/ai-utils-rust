@@ -260,7 +260,12 @@ pub fn run(
         );
         return RunOutcome::NoRunner;
     };
-    let provider = match load_provider(&runner, Some(&providers_dir(ctx)), &ctx.cfg) {
+    let provider = match load_provider(
+        &runner,
+        Some(&providers_dir(ctx)),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    ) {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "{e}");

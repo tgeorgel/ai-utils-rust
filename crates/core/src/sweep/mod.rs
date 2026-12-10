@@ -229,7 +229,12 @@ impl Claimer<'_> {
         let Some(runner) = resolve_runner(ctx, self.flag, Some(f)) else {
             return Claim::NoRunner(shown.to_owned());
         };
-        if let Err(e) = load_provider(&runner, Some(&providers_dir(ctx)), &ctx.cfg) {
+        if let Err(e) = load_provider(
+            &runner,
+            Some(&providers_dir(ctx)),
+            &ctx.cfg,
+            ctx.cli_path.as_deref(),
+        ) {
             let _ = writeln!(err, "{e}");
             return Claim::Refused;
         }
@@ -308,7 +313,12 @@ pub fn sweep(
             let Some(r) = resolve_runner(ctx, Some(f), None) else {
                 return SweepOutcome::Refused;
             };
-            if let Err(e) = load_provider(&r, Some(&providers_dir(ctx)), &ctx.cfg) {
+            if let Err(e) = load_provider(
+                &r,
+                Some(&providers_dir(ctx)),
+                &ctx.cfg,
+                ctx.cli_path.as_deref(),
+            ) {
                 let _ = writeln!(err, "{e}");
                 return SweepOutcome::Refused;
             }

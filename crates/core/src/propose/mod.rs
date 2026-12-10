@@ -353,7 +353,12 @@ pub fn run(
         );
         return 1;
     }
-    let Ok(provider) = load_provider(&runner, Some(&providers_dir(ctx)), &ctx.cfg) else {
+    let Ok(provider) = load_provider(
+        &runner,
+        Some(&providers_dir(ctx)),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    ) else {
         log(err, &format!("runner '{runner}' has no usable provider"));
         return 1;
     };

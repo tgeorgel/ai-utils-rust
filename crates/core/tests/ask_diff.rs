@@ -531,3 +531,99 @@ fn ask_nonroot_matches_bash() {
     );
     assert!(p.contains("\n[truncated: 4000 of 0 bytes shown]\n"), "{p}");
 }
+
+/// One vendor case's scripted fake codex: stdout, stderr, status, and
+/// whether `.auth-cooldown-codex` is fresh before the call.
+struct VendorCase {
+    name: &'static str,
+    stdout: Option<Vec<u8>>,
+    stderr: Option<&'static [u8]>,
+    rc: i32,
+    marker: bool,
+}
+
+/// `test_ask.sh`'s own setup, the vendor path: the real `providers/codex.sh`
+/// for bash, the compiled `codex` for Rust (resolved first, whatever the
+/// providers directory holds), `ask_runner=codex`, and the same fake
+/// `codex` binary first on bash's `PATH` and on Rust's `cli_path`.
+/// Compared: stdout, stderr, status, the tree (each side untouched), and
+/// every call the fake recorded (argv, `<WORKDIR>` masked, and the prompt
+/// on stdin, `\n` appended by the here-string on both sides).
+#[test]
+fn ask_vendor_codex_matches_bash() {
+    bashref_test!();
+    use support::fakecli::{codex_answer, vendor_calls};
+    let cfg = BASE.replace("ask_runner=stub", "ask_runner=codex");
+    let cases = [
+        VendorCase {
+            name: "answer",
+            stdout: Some(codex_answer("It ran on 2026-10-05.")),
+            stderr: None,
+            rc: 0,
+            marker: false,
+        },
+        // FAKE_EMPTY=1 FAKE_STDERR='Please run codex login'
+        VendorCase {
+            name: "auth",
+            stdout: None,
+            stderr: Some(b"Please run codex login"),
+            rc: 0,
+            marker: false,
+        },
+        VendorCase {
+            name: "marker",
+            stdout: Some(codex_answer("never asked")),
+            stderr: None,
+            rc: 0,
+            marker: true,
+        },
+    ];
+    let inv = Inv::ask("mail", &["when", "did", "you", "last", "find", "something"]);
+    for c in &cases {
+        let what = format!("vendor {}", c.name);
+        eprintln!("case {what}");
+        let mut sides = Vec::new();
+        for _ in 0..2 {
+            let mut ax = Ax::new(&cfg);
+            let fake = ax.vendor_codex();
+            shell_tree(&ax);
+            fake.script(c.stdout.as_deref(), c.stderr, c.rc);
+            if c.marker {
+                ax.put("tasks/.auth-cooldown-codex", "");
+            }
+            sides.push((ax, fake));
+        }
+        let (bx, bfake) = &sides[0];
+        let (rx, rfake) = &sides[1];
+        let mut bash = assert_untouched(bx, &what, || bash_side(bx, &inv));
+        bash_prefix(&mut bash.stderr, "ai-ask");
+        let rust = assert_untouched(rx, &what, || rust_side(rx, &inv));
+        same(&rust, &bash, &what, "ask-diff-mismatch");
+        let (bcalls, rcalls) = (vendor_calls(bfake), vendor_calls(rfake));
+        pretty_assertions::assert_eq!(rcalls, bcalls, "{what}: calls");
+        match c.name {
+            "answer" => {
+                assert_eq!(rust.status, 0, "{rust:?}");
+                assert_eq!(rust.out(), "It ran on 2026-10-05.\n");
+                assert_eq!(rcalls.len(), 1);
+                assert!(
+                    rcalls[0]
+                        .1
+                        .contains("QUESTION: when did you last find something")
+                );
+                assert!(rcalls[0].1.ends_with('\n'));
+            }
+            "auth" => {
+                assert_eq!(rust.status, 1, "{rust:?}");
+                assert!(rust.err().contains("auth failure"), "{}", rust.err());
+                assert_eq!(rcalls.len(), 1);
+                assert!(!rx.path("tasks/.auth-cooldown-codex").exists());
+            }
+            _ => {
+                assert_eq!(rust.status, 1, "{rust:?}");
+                assert!(rust.err().contains("auth cooldown"), "{}", rust.err());
+                assert!(rcalls.is_empty());
+            }
+        }
+    }
+}

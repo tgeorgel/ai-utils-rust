@@ -807,3 +807,66 @@ fn sides_in_place(hx: &Hx, inv: &Inv) -> (Side, Side) {
     let rust = rust_side(hx, inv);
     (bash, rust)
 }
+
+/// `test_history.sh`'s own setup, the vendor path: the real
+/// `providers/codex.sh` for bash, the compiled `codex` for Rust (resolved
+/// first), `history_runner=codex`, and the same fake `codex` binary first
+/// on bash's `PATH` and on Rust's `cli_path`. On one tree, as
+/// `both_sides` (`.history/` and the fake's records put back between the
+/// sides). Compared: stdout, stderr, status, `.history/`, nothing written
+/// elsewhere, and every call the fake recorded (argv, `<WORKDIR>` masked,
+/// and the prompt on stdin).
+#[test]
+fn history_vendor_codex_matches_bash() {
+    bashref_test!();
+    use support::fakecli::{codex_answer, vendor_calls};
+    use support::history::{assert_only_history, restore_history, save_history};
+    let mut hx = Hx::new(&BASE.replace("history_runner=stub", "history_runner=codex"));
+    let fake = hx.vendor_codex();
+    shell_tree(&hx);
+    c_locale(&hx);
+    let step = |what: &str| {
+        eprintln!("step {what}");
+        let inv = Inv::view("demo");
+        let saved = save_history(&hx);
+        fake.clear();
+        let bash = assert_only_history(&hx, what, || bash_side(&hx, &inv));
+        let bcalls = vendor_calls(&fake);
+        restore_history(&hx, &saved);
+        fake.clear();
+        let rust = assert_only_history(&hx, what, || rust_side(&hx, &inv));
+        let rcalls = vendor_calls(&fake);
+        same(&rust, &bash, what, "history-diff-mismatch");
+        pretty_assertions::assert_eq!(rcalls, bcalls, "{what}: calls");
+        (rust, rcalls)
+    };
+
+    let first = "First paragraph. It says where demo stands.";
+    fake.script(Some(&codex_answer(first)), None, 0);
+    let (s, calls) = step("answer");
+    assert_eq!(s.status, 0);
+    assert!(s.out().contains(first), "{}", s.out());
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.ends_with('\n'));
+
+    // A new task changes the fingerprint; the refresh hits an auth failure:
+    // stale, reported, no marker.
+    hx.task(
+        "done/2026-10-06_11-00_2026-10-06_fifth-step.task.md",
+        "demo",
+        None,
+    );
+    fake.script(None, Some(b"Please run codex login"), 0);
+    let (s, calls) = step("auth");
+    assert!(s.out().contains("auth failure"), "{}", s.out());
+    assert!(s.out().contains(first), "{}", s.out());
+    assert_eq!(calls.len(), 1);
+    assert!(!hx.t(".auth-cooldown-codex").exists());
+
+    // A runner in cooldown is not called.
+    hx.put(".auth-cooldown-codex", "");
+    fake.script(Some(&codex_answer("never asked")), None, 0);
+    let (s, calls) = step("marker");
+    assert!(s.out().contains("auth cooldown"), "{}", s.out());
+    assert!(calls.is_empty());
+}

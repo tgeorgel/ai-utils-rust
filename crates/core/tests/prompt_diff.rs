@@ -131,7 +131,13 @@ fn run(c: &Case) -> Sides {
     // Rust, on the twin fixture.
     let (rx, cfg, rtask) = setup(c);
     let ctx = ctx(&rx, &cfg);
-    let provider = load_provider(RUNNER, ctx.providers_dir.as_deref(), &ctx.cfg).unwrap();
+    let provider = load_provider(
+        RUNNER,
+        ctx.providers_dir.as_deref(),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    )
+    .unwrap();
     let project = project_from_task_file(&rtask);
     let mut err = Vec::new();
     let (prompt, workdir) =

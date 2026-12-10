@@ -1,5 +1,5 @@
 # Offline stub provider (after reference/ai-utils/tests/test_propose.sh, without jq).
-# Config keys arrive as environment variables: stub_rc sets ai_run's status.
+# Config keys arrive as shell variables (sourced, not exported): stub_rc sets ai_run's status.
 ai_run() {
     printf '{"result":"%s","model":"%s","workdir":"%s","timeout":"%s"}\n' "$1" "$2" "$3" "$4" > "$5"
     printf 'stub warning\n' > "$6"

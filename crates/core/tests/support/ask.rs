@@ -33,6 +33,8 @@ pub const RUN_EPOCH: i64 = 1_791_231_180;
 pub struct Ax {
     pub fx: Fixture,
     pub cfg: String,
+    /// The Rust side's `Ctx::cli_path` (`vendor_codex`).
+    pub cli_path: Option<std::ffi::OsString>,
 }
 
 impl Ax {
@@ -48,7 +50,11 @@ impl Ax {
             fs::create_dir_all(fx.root().join(d)).unwrap();
         }
         let cfg = fx.config(cfg);
-        Ax { fx, cfg }
+        Ax {
+            fx,
+            cfg,
+            cli_path: None,
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -88,7 +94,16 @@ impl Ax {
     }
 
     pub fn ctx(&self) -> ai_core::ctx::Ctx {
-        super::eval::ctx(&self.fx, &self.cfg)
+        let mut ctx = super::eval::ctx(&self.fx, &self.cfg);
+        ctx.cli_path = self.cli_path.clone();
+        ctx
+    }
+
+    /// The vendor path: the real `providers/codex.sh` beside the stub, and
+    /// a file-scripted fake `codex` in `bin/` (first on bash's `PATH`, and
+    /// first on the Rust side's `cli_path`, then the process `PATH`).
+    pub fn vendor_codex(&mut self) -> super::fakecli::Scripted {
+        super::fakecli::vendor_codex(&self.fx, &mut self.cli_path)
     }
 }
 

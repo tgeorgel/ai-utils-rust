@@ -84,7 +84,13 @@ fn prompt_of(
     project: &str,
     iso: Option<&Isolated>,
 ) -> (String, Option<PathBuf>) {
-    let provider = load_provider(RUNNER, ctx.providers_dir.as_deref(), &ctx.cfg).unwrap();
+    let provider = load_provider(
+        RUNNER,
+        ctx.providers_dir.as_deref(),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    )
+    .unwrap();
     let mut err = Vec::new();
     work_prompt(ctx, task, project, provider.as_ref(), iso, &mut err).unwrap()
 }

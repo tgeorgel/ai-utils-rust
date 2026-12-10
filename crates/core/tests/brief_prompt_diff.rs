@@ -127,7 +127,13 @@ struct Rust {
 fn rust(c: &Case) -> Rust {
     let (fx, cfg, brief) = setup(c);
     let ctx = ctx(&fx, &cfg);
-    let provider = load_provider(RUNNER, ctx.providers_dir.as_deref(), &ctx.cfg).unwrap();
+    let provider = load_provider(
+        RUNNER,
+        ctx.providers_dir.as_deref(),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    )
+    .unwrap();
     let stamp = resolve_stamp_runner(&ctx, &brief, Some(RUNNER)).unwrap();
     let text = std::fs::read(&brief).unwrap();
     let mut err = Vec::new();

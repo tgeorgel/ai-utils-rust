@@ -225,7 +225,7 @@ pub fn decompose(
     let dir = providers_dir(ctx);
     // Checked before the agent call: a stamp naming no provider would make
     // a batch no run can ever claim.
-    if let Err(e) = load_provider(&stamp, Some(&dir), &ctx.cfg) {
+    if let Err(e) = load_provider(&stamp, Some(&dir), &ctx.cfg, ctx.cli_path.as_deref()) {
         let _ = writeln!(err, "{e}");
         let _ = writeln!(
             err,
@@ -233,7 +233,7 @@ pub fn decompose(
         );
         return DecomposeOutcome::StampProviderMissing;
     }
-    let provider = match load_provider(&decomp, Some(&dir), &ctx.cfg) {
+    let provider = match load_provider(&decomp, Some(&dir), &ctx.cfg, ctx.cli_path.as_deref()) {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "{e}");

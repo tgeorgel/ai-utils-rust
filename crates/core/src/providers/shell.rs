@@ -1,12 +1,30 @@
 //! A provider implemented by a bash file defining the six contract
-//! functions. Each call sources the file in a fresh `bash` and runs one
-//! function, with every config key exported as an environment variable
-//! (bash `load_config` makes them shell variables of the caller), and for
-//! `ai_run` the request's `env` on top.
+//! functions. Each call runs one function in a fresh `bash` that first
+//! sources the config, then the provider file, as bash's scripts do
+//! (`load_config`, then `load_provider`).
+//!
+//! - **Config keys are shell variables, not exported.** They travel as
+//!   `key='value'` lines (`'` written `'\''`) in a temp file the wrapper
+//!   sources, so a provider function sees `$default_runner` and the
+//!   programs it runs do not.
+//! - **The prompt travels in a file**, read back with
+//!   `prompt=$(cat "$f"; printf x); prompt=${prompt%x}` (trailing newlines
+//!   kept), then passed as `ai_run`'s first argument. An argument or an
+//!   environment variable would hit Linux's 128 KiB per-string limit, and
+//!   stdin belongs to the CLI.
+//! - Both files are mode 0600 inside a `tempfile::tempdir()`, removed when
+//!   the call returns.
+//! - **The provider's own stderr is the process stderr**, as in bash (the
+//!   CLI's goes to the err capture, by the provider's own redirection).
+//! - `ai_run` additionally gets the request's `env` as environment
+//!   variables (what bash had exported when it called `ai_run`).
 
 use super::{CONTRACT_FUNCTIONS, LoadError, Provider, RunRequest};
 use crate::config::Config;
-use std::io;
+use std::ffi::OsStr;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -14,14 +32,45 @@ use std::process::{Command, Output, Stdio};
 pub struct ShellProvider {
     name: String,
     file: PathBuf,
-    env: Vec<(String, String)>,
+    config: Vec<(String, String)>,
 }
 
-/// `$(...)`: trailing newlines removed.
+/// `$(...)`: NUL bytes dropped, trailing newlines removed.
 fn captured(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout)
+    let bytes: Vec<u8> = out.stdout.iter().copied().filter(|&b| b != 0).collect();
+    String::from_utf8_lossy(&bytes)
         .trim_end_matches('\n')
         .to_owned()
+}
+
+/// `'value'`, each `'` written `'\''`.
+fn single_quoted(v: &str) -> String {
+    format!("'{}'", v.replace('\'', r"'\''"))
+}
+
+/// Writes `bytes` to a new file `path`, mode 0600.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(bytes)
+}
+
+/// One call's temp directory: the config file, and the prompt file for
+/// `ai_run`. Both go with the directory when it is dropped.
+struct Scratch {
+    dir: tempfile::TempDir,
+}
+
+impl Scratch {
+    fn config(&self) -> PathBuf {
+        self.dir.path().join("config")
+    }
+    fn prompt(&self) -> PathBuf {
+        self.dir.path().join("prompt")
+    }
 }
 
 impl ShellProvider {
@@ -31,24 +80,27 @@ impl ShellProvider {
         let p = ShellProvider {
             name,
             file,
-            env: cfg
+            config: cfg
                 .iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
         };
+        let failed = || LoadError::SourceFailed {
+            runner: p.name.clone(),
+            file: p.file.clone(),
+        };
         let check = format!(
-            r#"source "$1" >/dev/null || exit 3; for fn in {}; do declare -F "$fn" >/dev/null || {{ printf '%s' "$fn"; exit 4; }}; done"#,
+            r#"source "$1"; source "$2" >/dev/null || exit 3; for fn in {}; do declare -F "$fn" >/dev/null || {{ printf '%s' "$fn"; exit 4; }}; done"#,
             CONTRACT_FUNCTIONS.join(" ")
         );
+        let scratch = p.scratch().map_err(|_| failed())?;
         let out = p
-            .command_raw(&check, &[])
+            .command_raw(&scratch, &check, &[])
             .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output()
-            .map_err(|_| LoadError::SourceFailed {
-                runner: p.name.clone(),
-                file: p.file.clone(),
-            })?;
+            .map_err(|_| failed())?;
+        drop(scratch);
         match out.status.code() {
             Some(0) => Ok(p),
             Some(4) => {
@@ -69,28 +121,44 @@ impl ShellProvider {
         }
     }
 
-    fn command_raw(&self, script: &str, args: &[&std::ffi::OsStr]) -> Command {
+    /// A fresh temp directory holding the config file.
+    fn scratch(&self) -> io::Result<Scratch> {
+        let s = Scratch {
+            dir: tempfile::tempdir()?,
+        };
+        let text: String = self
+            .config
+            .iter()
+            .map(|(k, v)| format!("{k}={}\n", single_quoted(v)))
+            .collect();
+        write_private(&s.config(), text.as_bytes())?;
+        Ok(s)
+    }
+
+    /// `bash -c <script> _ <config file> <provider file> <args…>`.
+    fn command_raw(&self, scratch: &Scratch, script: &str, args: &[&OsStr]) -> Command {
         let mut cmd = Command::new("bash");
         cmd.arg("-c")
             .arg(script)
             .arg("_")
+            .arg(scratch.config())
             .arg(&self.file)
             .args(args);
-        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd
     }
 
-    /// `source <file>; <function> <args…>`.
-    fn call(&self, function: &str, args: &[&std::ffi::OsStr]) -> Command {
-        let mut all: Vec<&std::ffi::OsStr> = vec![function.as_ref()];
+    /// `source <config>; source <file>; <function> <args…>`.
+    fn call(&self, scratch: &Scratch, function: &str, args: &[&OsStr]) -> Command {
+        let mut all: Vec<&OsStr> = vec![function.as_ref()];
         all.extend_from_slice(args);
-        let mut cmd = self.command_raw(r#"source "$1"; shift; "$@""#, &all);
+        let mut cmd = self.command_raw(scratch, r#"source "$1"; source "$2"; shift 2; "$@""#, &all);
         cmd.stdin(Stdio::null());
         cmd
     }
 
-    fn output(&self, function: &str, args: &[&std::ffi::OsStr]) -> Option<Output> {
-        self.call(function, args)
+    fn output(&self, function: &str, args: &[&OsStr]) -> Option<Output> {
+        let scratch = self.scratch().ok()?;
+        self.call(&scratch, function, args)
             .stderr(Stdio::inherit())
             .output()
             .ok()
@@ -103,10 +171,13 @@ impl Provider for ShellProvider {
     }
 
     fn run(&self, req: &RunRequest) -> io::Result<i32> {
+        let scratch = self.scratch()?;
+        write_private(&scratch.prompt(), req.prompt.as_bytes())?;
         let timeout = req.timeout.as_secs().to_string();
         let workdir = req.workdir.as_deref().unwrap_or(Path::new(""));
-        let args: [&std::ffi::OsStr; 6] = [
-            req.prompt.as_ref(),
+        let prompt_file = scratch.prompt();
+        let args: [&OsStr; 6] = [
+            prompt_file.as_os_str(),
             req.model.as_ref(),
             workdir.as_os_str(),
             timeout.as_ref(),
@@ -114,9 +185,15 @@ impl Provider for ShellProvider {
             req.err_out.as_os_str(),
         ];
         let status = self
-            .call("ai_run", &args)
+            .command_raw(
+                &scratch,
+                r#"source "$1"; source "$2"; prompt=$(cat "$3"; printf x); prompt=${prompt%x}; shift 3; ai_run "$prompt" "$@""#,
+                &args,
+            )
+            .stdin(Stdio::null())
             .envs(req.env.iter().map(|(k, v)| (k, v)))
             .status()?;
+        drop(scratch);
         Ok(super::cli::exit_code(status))
     }
 
@@ -146,7 +223,10 @@ impl Provider for ShellProvider {
     }
 
     fn is_auth_failure(&self, capture: &Path) -> bool {
-        self.call("ai_is_auth_failure", &[capture.as_os_str()])
+        let Ok(scratch) = self.scratch() else {
+            return false;
+        };
+        self.call(&scratch, "ai_is_auth_failure", &[capture.as_os_str()])
             .stdout(Stdio::null())
             .status()
             .is_ok_and(|s| s.success())

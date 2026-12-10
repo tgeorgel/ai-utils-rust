@@ -528,3 +528,204 @@ fn run_captures_and_signal() {
         assert_eq!(p.run(&req).unwrap(), 143, "{}", p.name());
     }
 }
+
+// ── test_codex.py, black-box: `ai-eval --runner codex` ─────────────────────
+
+/// `CodexProviderTests`' black-box setup: a tasks tree under the work
+/// directory, the compiled codex resolved by name (`--runner codex`, no
+/// providers directory holds a `codex.sh`), and the file-scripted fake
+/// `codex` first on `cli_path`. The fake prints the capture on stdout and
+/// `CLI warning` on stderr, as `fake_cli`.
+struct EvalSetup {
+    work: tempfile::TempDir,
+    fake: fakecli::Scripted,
+    cli_path: OsString,
+}
+
+impl EvalSetup {
+    fn new() -> EvalSetup {
+        let work = tempfile::Builder::new()
+            .prefix("ai-utils-codex-")
+            .tempdir()
+            .unwrap();
+        let bin = work.path().join("bin");
+        let fake = fakecli::install_scripted(&bin, "codex", &work.path().join("fake"));
+        let mut cli_path = bin.into_os_string();
+        cli_path.push(":");
+        cli_path.push(std::env::var_os("PATH").unwrap_or_default());
+        fs::create_dir_all(work.path().join("tasks/projects")).unwrap();
+        EvalSetup {
+            work,
+            fake,
+            cli_path,
+        }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.work.path().join(rel)
+    }
+
+    /// `self.events(...)`, the fake answering with it.
+    fn events(&self, lines: &[&str]) {
+        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        self.fake
+            .script(Some(body.as_bytes()), Some(b"CLI warning\n"), 0);
+    }
+
+    /// `ai-eval --runner codex TASK REPORT VERDICT` with `HOME` = `home`:
+    /// the code, the report, stderr, and the prompt the fake read.
+    fn eval(&self, home: &Path) -> (u8, Option<String>, String, String) {
+        use ai_core::config::Config;
+        use ai_core::ctx::Ctx;
+        use ai_core::eval::{EvalArgs, evaluate};
+        use ai_core::tree::Tree;
+        self.fake.clear();
+        let ctx = Ctx {
+            tree: Tree::new(self.path("tasks")),
+            cfg: Config::parse("", home),
+            providers_dir: None,
+            cli_path: Some(self.cli_path.clone()),
+            home: home.to_path_buf(),
+        };
+        let (task, report) = (self.path("task.md"), self.path("report.md"));
+        let args = EvalArgs {
+            task_file: &task,
+            result_file: &report,
+            runner_flag: Some("codex"),
+            ai_runner: None,
+            model_flag: None,
+            worktree: None,
+            env: &[],
+        };
+        let mut err = Vec::new();
+        let ev = evaluate(&ctx, &args, &mut err);
+        let prompt = self
+            .fake
+            .records()
+            .first()
+            .and_then(|r| r.stdin.clone())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        (
+            ev.code.code(),
+            ev.report,
+            String::from_utf8_lossy(&err).into_owned(),
+            prompt,
+        )
+    }
+}
+
+/// `self.completed()`.
+const COMPLETED: [&str; 4] = [
+    r#"{"type": "turn.started"}"#,
+    r#"{"type": "item.completed", "item": {"type": "agent_message", "text": "Working"}}"#,
+    r#"{"type": "item.completed", "item": {"type": "agent_message", "text": "VERDICT: PASS"}}"#,
+    r#"{"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 80}}"#,
+];
+
+/// `test_evaluator_accepts_provider_result_and_defers_auth`: a completed
+/// turn grades 0 with the project instructions in the prompt; a
+/// `turn.failed` 401 is inconclusive (3). Departure: the python test
+/// writes the verdict to a file; here the report is returned (what bash
+/// writes there).
+#[test]
+fn codex_evaluator_accepts_provider_result_and_defers_auth() {
+    let s = EvalSetup::new();
+    s.events(&COMPLETED);
+    let instructions = s.path("project rules.md");
+    fs::write(
+        &instructions,
+        "PROJECT RULE: preserve the existing database.\n",
+    )
+    .unwrap();
+    fs::write(
+        s.path("tasks/projects/example.md"),
+        format!("## CLAUDE.md\n`{}`\n", instructions.display()),
+    )
+    .unwrap();
+    fs::write(
+        s.path("task.md"),
+        "## Project\nexample\n## Acceptance Criteria\n- The work is complete\n",
+    )
+    .unwrap();
+    fs::write(s.path("report.md"), "## Summary\nThe work is complete\n").unwrap();
+    let home = s.path("home");
+    let (code, report, err, prompt) = s.eval(&home);
+    assert_eq!(code, 0, "{err}");
+    assert!(report.unwrap_or_default().contains("VERDICT: PASS"));
+    assert!(
+        prompt.contains("PROJECT RULE: preserve the existing database.\n"),
+        "{prompt}"
+    );
+
+    s.events(&[r#"{"type": "turn.failed", "error": {"message": "401 Unauthorized"}}"#]);
+    let (code, _, err, _) = s.eval(&home);
+    assert_eq!(code, 3, "{err}");
+}
+
+/// `test_project_instruction_resolution`, through the grading prompt
+/// (the python test calls `project_instructions` after `load_provider
+/// codex`; here `ai-eval --runner codex` embeds its output, so each check
+/// is on the prompt the fake read). Departure: "prints nothing" reads as
+/// "the prompt has no instruction block".
+#[test]
+fn codex_project_instruction_resolution() {
+    let s = EvalSetup::new();
+    s.events(&COMPLETED);
+    let projects = s.path("tasks/projects");
+    let project = projects.join("example.md");
+    let rules = projects.join("rules with spaces.md");
+    let text = "Unique project instructions\nSecond line\n";
+    fs::write(&rules, text).unwrap();
+    fs::write(s.path("report.md"), "## Summary\ndone\n").unwrap();
+    let task = |proj: &str| {
+        fs::write(
+            s.path("task.md"),
+            format!("## Project\n{proj}\n## Acceptance Criteria\n- done\n"),
+        )
+        .unwrap();
+    };
+    task("example");
+    let home = s.path("home");
+    const BEGIN: &str = "--- BEGIN PROJECT INSTRUCTIONS ---";
+
+    for reference in [rules.display().to_string(), "rules with spaces.md".into()] {
+        fs::write(
+            &project,
+            format!("## CLAUDE.md\n\n`{reference}`\n\n## Notes\nOther context\n"),
+        )
+        .unwrap();
+        let (code, _, err, prompt) = s.eval(&home);
+        assert_eq!(code, 0, "{err}");
+        assert!(prompt.contains(text), "{reference}: {prompt}");
+        assert!(!prompt.contains("Other context"), "{reference}");
+    }
+
+    // `~/` is HOME.
+    fs::write(&project, "## CLAUDE.md\n`~/rules with spaces.md`\n").unwrap();
+    assert!(s.eval(&projects).3.contains(text));
+
+    // `## Instructions` takes precedence.
+    fs::write(
+        &project,
+        "## Instructions\n`rules with spaces.md`\n## CLAUDE.md\nmissing\n",
+    )
+    .unwrap();
+    assert!(s.eval(&home).3.contains(text));
+
+    // Never evaluated: reported unreadable, nothing run.
+    fs::write(&project, "## CLAUDE.md\n`$(touch injected)`\n").unwrap();
+    let (code, _, err, prompt) = s.eval(&home);
+    assert_eq!(code, 0, "{err}");
+    assert!(prompt.contains("could not be read"), "{prompt}");
+    assert!(err.contains("unavailable"), "{err}");
+    assert!(!s.path("injected").exists());
+    assert!(!projects.join("injected").exists());
+    assert!(!Path::new("injected").exists());
+
+    // No reference, no project file: no block.
+    fs::write(&project, "## Notes\nNo instruction reference\n").unwrap();
+    assert!(!s.eval(&home).3.contains(BEGIN));
+    task("absent");
+    assert!(!s.eval(&home).3.contains(BEGIN));
+}

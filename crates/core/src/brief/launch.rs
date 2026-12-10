@@ -187,7 +187,12 @@ pub fn launch(
         return LaunchOutcome::NoRunner;
     };
     // Before the brief moves: a typo'd runner must not strand it in run/.
-    if let Err(e) = load_provider(&runner, Some(&providers_dir(ctx)), &ctx.cfg) {
+    if let Err(e) = load_provider(
+        &runner,
+        Some(&providers_dir(ctx)),
+        &ctx.cfg,
+        ctx.cli_path.as_deref(),
+    ) {
         let _ = writeln!(err, "{e}");
         return LaunchOutcome::ProviderLoad(e.to_string());
     }

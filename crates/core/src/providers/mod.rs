@@ -17,6 +17,7 @@ pub mod shell;
 pub mod stub;
 
 use crate::config::Config;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -122,14 +123,16 @@ pub const CONTRACT_FUNCTIONS: [&str; 6] = [
 
 /// Resolves a runner name to a provider. The name is normalised like bash
 /// (whitespace removed, lowercased) and must be `[a-z0-9_-]+`. Resolution:
-/// a compiled provider of that name (none until phase 1b), else
-/// `<providers_dir>/<name>.sh`, where the directory is the argument, else
-/// the `providers_dir` config key, else `~/.config/ai-utils/providers`.
-/// Never falls back to another runner.
+/// a compiled provider of that name (`claude`, `grok`, `codex`, whatever
+/// the providers directory holds), which looks its CLI up on `cli_path`
+/// (`None`: the process `PATH`); else `<providers_dir>/<name>.sh`, where
+/// the directory is the argument, else the `providers_dir` config key, else
+/// `~/.config/ai-utils/providers`. Never falls back to another runner.
 pub fn load_provider(
     name: &str,
     providers_dir: Option<&Path>,
     cfg: &Config,
+    cli_path: Option<&OsStr>,
 ) -> Result<Box<dyn Provider>, LoadError> {
     let runner: String = name
         .chars()
@@ -142,6 +145,13 @@ pub fn load_provider(
     let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-';
     if !runner.chars().all(valid) {
         return Err(LoadError::InvalidName(runner));
+    }
+    let cli = || cli_path.map(OsStr::to_os_string);
+    match runner.as_str() {
+        "claude" => return Ok(Box::new(claude::Claude::new(cli()))),
+        "grok" => return Ok(Box::new(grok::Grok::new(cli()))),
+        "codex" => return Ok(Box::new(codex::Codex::new(cli()))),
+        _ => {}
     }
     let dir = match providers_dir {
         Some(d) => d.to_path_buf(),
