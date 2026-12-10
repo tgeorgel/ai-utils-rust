@@ -3,6 +3,10 @@
 //!
 //! This is the only module tree allowed to name a vendor.
 
+/// The jq subset the compiled providers read captures with. Public only so
+/// `tests/jq_diff.rs` can reach it.
+#[doc(hidden)]
+pub mod jq;
 pub mod shell;
 pub mod stub;
 

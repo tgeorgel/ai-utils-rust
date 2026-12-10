@@ -12,9 +12,17 @@ exec docker run --rm \
   -e CARGO_TARGET_DIR="$repo/target-linux" \
   -e AIU_BASHREF=1 \
   rust:1.99 bash -euc '
-    if ! awk --version 2>/dev/null | head -1 | grep -q "GNU Awk" || ! command -v flock >/dev/null; then
-      apt-get update -qq && apt-get install -y -qq gawk util-linux
+    if ! awk --version 2>/dev/null | head -1 | grep -q "GNU Awk" || ! command -v flock >/dev/null \
+        || ! command -v jq >/dev/null; then
+      apt-get update -qq && apt-get install -y -qq gawk util-linux jq
     fi
+    # jq 1.7.1 is the oracle of the compiled providers (tests/jq_diff.rs).
+    # Debian 1.7.1 prints `jq-1.7`, so the package version is checked.
+    jq_pkg="$(dpkg-query -W -f="\${Version}" jq 2>/dev/null || true)"
+    case "$jq_pkg" in
+      1.7.1-*) ;;
+      *) echo "test-linux: jq 1.7.1 required, found package \"${jq_pkg:-none}\"" >&2; exit 1 ;;
+    esac
     # `git worktree add --relative-paths` needs git >= 2.48; the image ships
     # older. The backports packages are fetched once into the cargo volume,
     # then installed from there: offline after the first run.
@@ -40,6 +48,7 @@ exec docker run --rm \
     sed --version | head -1
     bash --version | head -1
     flock --version
+    echo "$(jq --version) (package $jq_pkg)"
     cargo test --workspace "$@"
     # Some differentials mean something only for an ordinary user (root
     # ignores mode bits, so as root they skip): on a full run, run them
