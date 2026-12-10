@@ -21,3 +21,8 @@ pub fn any_line(bytes: &[u8], re: &Regex) -> bool {
     }
     false
 }
+
+/// `grep -qiE`: ASCII case folding, any byte for `.` (see the module).
+pub fn grep_ie(pattern: &str) -> Regex {
+    Regex::new(&format!("(?i-u){pattern}")).expect("valid pattern")
+}

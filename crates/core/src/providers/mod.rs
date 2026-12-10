@@ -10,6 +10,7 @@ pub mod grep;
 /// `tests/jq_diff.rs` can reach it.
 #[doc(hidden)]
 pub mod jq;
+pub(crate) mod programs;
 pub mod shell;
 pub mod stub;
 

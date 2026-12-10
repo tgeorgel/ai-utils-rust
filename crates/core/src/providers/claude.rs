@@ -18,8 +18,10 @@
 //! substitutes jq's output ([`subst`]) so does this file, and so does
 //! `json_text`, which bash's callers always read as `$(ai_json_text …)`.
 
-use super::jq::{self, Emit, Error, Opts, Run, Value};
-use super::{Provider, RunRequest, cli, grep};
+use super::grep::{self, grep_ie};
+use super::jq::{self, Opts};
+use super::programs::{field_or, field_or_empty, jq_file, or_na, subst, usage_check, usage_rows};
+use super::{Provider, RunRequest, cli};
 use regex::bytes::Regex;
 use std::ffi::OsString;
 use std::fs;
@@ -31,11 +33,6 @@ use std::sync::LazyLock;
 pub const STRONG: &str = "API Error: 401|please run .?claude login|run .?claude auth login|login reached its time limit|claude setup-token|OAuth token( has)? expired|OAuth token revoked|ANTHROPIC_API_KEY";
 /// `ai_is_auth_failure`'s `broad` set, as written in `claude.sh`.
 pub const BROAD: &str = "HTTP 401|status.?401|Invalid authentication|authentication (failed|error|required)|Failed to authenticate|not authenticated|Unauthorized|credentials? (expired|invalid|missing)";
-
-/// `grep -qiE`: ASCII case folding, any byte for `.` ([`grep`]).
-fn grep_ie(pattern: &str) -> Regex {
-    Regex::new(&format!("(?i-u){pattern}")).expect("valid pattern")
-}
 
 static STRONG_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(STRONG));
 static BROAD_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(BROAD));
@@ -61,96 +58,6 @@ const RAW: Opts = Opts {
     raw: true,
     exit_status: false,
 };
-
-// ── the jq programs ────────────────────────────────────────────────────────
-
-/// `jq OPTS PROGRAM FILE` on the file's bytes; `None` (unreadable) is
-/// jq's status 2 with no output.
-pub(super) fn jq_file<F>(bytes: Option<&[u8]>, opts: Opts, program: F) -> Run
-where
-    F: FnMut(&Value, &mut Emit<'_>) -> Result<(), Error>,
-{
-    match bytes {
-        Some(b) => jq::run(b, opts, program),
-        None => Run {
-            stdout: Vec::new(),
-            status: 2,
-        },
-    }
-}
-
-/// `.FIELD // empty`
-pub(super) fn field_or_empty(
-    field: &str,
-) -> impl FnMut(&Value, &mut Emit<'_>) -> Result<(), Error> {
-    move |doc, out| {
-        if let Some(v) = jq::first_truthy(doc, &[&[field]])? {
-            out.value(v);
-        }
-        Ok(())
-    }
-}
-
-/// `.FIELD // "DEFAULT"`
-pub(super) fn field_or<'a>(
-    field: &'a str,
-    default: &'a str,
-) -> impl FnMut(&Value, &mut Emit<'_>) -> Result<(), Error> + 'a {
-    move |doc, out| {
-        match jq::first_truthy(doc, &[&[field]])? {
-            Some(v) => out.value(v),
-            None => out.string(default),
-        }
-        Ok(())
-    }
-}
-
-/// `jq -e '(.modelUsage // empty) | length > 0'`
-pub(super) fn usage_check(doc: &Value, out: &mut Emit<'_>) -> Result<(), Error> {
-    if let Some(m) = jq::first_truthy(doc, &[&["modelUsage"]])? {
-        out.value(&Value::Bool(jq::length(m)? > 0.0));
-    }
-    Ok(())
-}
-
-/// `.modelUsage | to_entries[] | "| \(.key) | <cols> | $\(cost) |"`, each
-/// column `\(.value.A // .value.B // "n/a")`.
-pub(super) fn usage_rows(
-    columns: &[[&str; 2]],
-) -> impl FnMut(&Value, &mut Emit<'_>) -> Result<(), Error> {
-    let cell = |v: &Value, [a, b]: [&str; 2]| -> Result<String, Error> {
-        Ok(jq::first_truthy(v, &[&[a], &[b]])?.map_or_else(|| "n/a".to_owned(), jq::interp))
-    };
-    move |doc, out| {
-        let usage = jq::get(doc, "modelUsage")?.unwrap_or(&Value::Null);
-        for (key, value) in jq::to_entries(usage)? {
-            let mut row = format!("| {} |", jq::interp(&key));
-            for col in columns {
-                row += &format!(" {} |", cell(value, *col)?);
-            }
-            row += &format!(" ${} |", cell(value, ["costUSD", "cost_usd"])?);
-            out.string(&row);
-        }
-        Ok(())
-    }
-}
-
-/// `$(…)` of some output: NUL bytes dropped, trailing newlines removed.
-pub(super) fn subst(out: &[u8]) -> Vec<u8> {
-    let mut b: Vec<u8> = out.iter().copied().filter(|&c| c != 0).collect();
-    while b.last() == Some(&b'\n') {
-        b.pop();
-    }
-    b
-}
-
-/// `$(jq … || echo 'n/a')`: the fallback follows whatever jq printed.
-fn or_na(mut run: Run) -> Vec<u8> {
-    if run.status != 0 {
-        run.stdout.extend_from_slice(b"n/a\n");
-    }
-    subst(&run.stdout)
-}
 
 // ── the provider ───────────────────────────────────────────────────────────
 
