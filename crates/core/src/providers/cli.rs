@@ -32,14 +32,16 @@
 //!
 //! `timeout` gets no `-k`: a CLI that ignores TERM is waited for, as in
 //! bash. The environment is the process's, then `PATH` from `cli_path`,
-//! then the request's `env`. stdin is the given bytes, or `/dev/null`
+//! then the request's `env`, then, after a `cd` into an absolute
+//! directory, `PWD` as bash's `cd` sets it (`OLDPWD`, the caller's cwd,
+//! is not set: `core` never reads the cwd). stdin is the given bytes, or `/dev/null`
 //! (as `ShellProvider` gives bash; bash itself would pass its caller's).
 
 use super::RunRequest;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 /// `timeout <secs> <program> <args…>`, stdout to `req.json_out`, stderr
@@ -90,6 +92,11 @@ pub fn run_in(
     cmd.envs(req.env.iter().map(|(k, v)| (k, v)));
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
+        // bash's `cd` exports the logical directory as `PWD`; for a
+        // relative one that needs the cwd, which `core` never reads.
+        if dir.is_absolute() {
+            cmd.env("PWD", logical(dir));
+        }
     }
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
@@ -125,6 +132,31 @@ pub fn run_in(
         }
     }
     Ok(exit_code(child.wait()?))
+}
+
+/// An absolute path as bash's `cd` writes it to `PWD`: `.`, empty
+/// components and a trailing `/` dropped, `..` removing the component
+/// before it; exactly two leading slashes stay two, as in bash.
+fn logical(dir: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let b = dir.as_os_str().as_bytes();
+    let two = b.starts_with(b"//") && !b.starts_with(b"///");
+    let mut out = PathBuf::from("/");
+    for c in dir.components() {
+        match c {
+            Component::Normal(n) => out.push(n),
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    if two {
+        let mut doubled = OsString::from("/");
+        doubled.push(out);
+        return doubled.into();
+    }
+    out
 }
 
 /// Creates or truncates a capture; on failure prints bash's message on

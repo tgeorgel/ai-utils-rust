@@ -3,7 +3,9 @@
 //! The script, configured only through its environment:
 //! - with `FAKE_RECORD` set, writes to that directory `argv` (the arguments
 //!   after `$0`, each followed by a NUL), `stdin` (all of it), `cwd`
-//!   (`pwd -P`) and `env` (`env -0`);
+//!   (`pwd -P`) and `env`: the environment it was started with, from
+//!   `/proc/$$/environ` where there is one (Linux), else `env -0` (which
+//!   shows bash's own `PWD`, `SHLVL` and `_`, not the ones it received);
 //! - prints `$FAKE_STDOUT_FILE` on stdout and `$FAKE_STDERR_FILE` on stderr;
 //! - with `FAKE_SIGNAL` set (a name such as `TERM`), kills itself with it;
 //! - sleeps `$FAKE_SLEEP` seconds, then exits `$FAKE_RC` (default 0).
@@ -18,7 +20,11 @@ if [ -n "${FAKE_RECORD:-}" ]; then
     printf '%s\0' "$@" > "$FAKE_RECORD/argv"
     cat > "$FAKE_RECORD/stdin"
     pwd -P > "$FAKE_RECORD/cwd"
-    env -0 > "$FAKE_RECORD/env"
+    if [ -r /proc/$$/environ ]; then
+        cat /proc/$$/environ > "$FAKE_RECORD/env"
+    else
+        env -0 > "$FAKE_RECORD/env"
+    fi
 fi
 [ -n "${FAKE_STDOUT_FILE:-}" ] && cat "$FAKE_STDOUT_FILE"
 [ -n "${FAKE_STDERR_FILE:-}" ] && cat "$FAKE_STDERR_FILE" >&2

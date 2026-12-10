@@ -15,8 +15,8 @@
 //!   for a task file with a `## Workflow` line.
 //!
 //! Bash's `$(…)` drops NUL bytes and trailing newlines; where a function
-//! substitutes jq's output ([`subst`]) so does this file. `json_text`
-//! keeps NULs, as `ShellProvider` does.
+//! substitutes jq's output ([`subst`]) so does this file, and so does
+//! `json_text`, which bash's callers always read as `$(ai_json_text …)`.
 
 use super::jq::{self, Emit, Error, Opts, Run, Value};
 use super::{Provider, RunRequest, cli, grep};
@@ -192,9 +192,7 @@ impl Provider for Claude {
     }
 
     fn json_text(&self, capture: &Path) -> String {
-        String::from_utf8_lossy(&self.json_text_raw(capture))
-            .trim_end_matches('\n')
-            .to_owned()
+        String::from_utf8_lossy(&subst(&self.json_text_raw(capture))).into_owned()
     }
 
     /// jq's stdout as it is: nothing when the file is not a regular file.

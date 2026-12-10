@@ -78,6 +78,22 @@ fn claude_fixtures_parse_identically() {
     assert!(!p.is_auth_failure(&f));
 }
 
+/// `$(ai_json_text F)` drops NUL bytes. From bash in `rust:1.99`:
+///   printf '{"result":"a\\u0000b\\n\\n"}' > F; printf '%s' "$(ai_json_text F)" | od -c
+/// gives `a b`; with `{"result":"\\u0000"}`, nothing.
+#[test]
+fn json_text_is_after_command_substitution() {
+    let p = Claude::new(None);
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("n.json");
+    fs::write(&f, r#"{"result":"a\u0000b\n\n"}"#).unwrap();
+    assert_eq!(p.json_text(&f), "ab");
+    assert_eq!(p.json_text_raw(&f), b"a\0b\n\n\n");
+    fs::write(&f, r#"{"result":"\u0000"}"#).unwrap();
+    assert_eq!(p.json_text(&f), "");
+    assert_eq!(p.json_text_raw(&f), b"\0\n");
+}
+
 #[test]
 fn missing_and_empty_captures() {
     let p = Claude::new(None);
@@ -260,6 +276,11 @@ fn run_command_line() {
     assert_eq!(rec.cwd, Some(format!("{}\n", wd.display()).into_bytes()));
     let env = rec.env.unwrap();
     assert_eq!(env.get(&b"AI_RUNNER"[..]), Some(&b"claude".to_vec()));
+    // bash's `cd` exports the logical directory.
+    assert_eq!(
+        env.get(&b"PWD"[..]),
+        Some(&wd.display().to_string().into_bytes())
+    );
     assert_eq!(
         env.get(&b"PATH"[..]),
         Some(&fx.cli_path().into_encoded_bytes())

@@ -213,6 +213,25 @@ fn corpus() -> Vec<(String, Option<Vec<u8>>)> {
     c
 }
 
+/// `printf %s "$(ai_json_text F)"`: bash's callers always substitute it,
+/// which drops NUL bytes (`ShellProvider::json_text` does not, until Task
+/// 4). bash's `ignored null byte` warning is dropped.
+fn bash_json_text(f: &Path) -> String {
+    let out = Command::new("/bin/bash")
+        .args([
+            "-c",
+            r#"source "$1"; printf %s "$(ai_json_text "$2")""#,
+            "_",
+        ])
+        .arg(reference("providers/claude.sh"))
+        .arg(f)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 #[test]
 fn claude_matches_bash() {
     bashref_test!();
@@ -231,7 +250,7 @@ fn claude_matches_bash() {
                 failures.push(format!("{name}: {what}\n  rust {r:?}\n  bash {b:?}"));
             }
         };
-        check("json_text", rs.json_text(&f), sh.json_text(&f));
+        check("json_text", rs.json_text(&f), bash_json_text(&f));
         check(
             "json_text_raw",
             format!("{:?}", rs.json_text_raw(&f)),
@@ -247,7 +266,7 @@ fn claude_matches_bash() {
     // A directory is not a capture.
     let d = tmp.path();
     for (what, r, b) in [
-        ("json_text", rs.json_text(d), sh.json_text(d)),
+        ("json_text", rs.json_text(d), bash_json_text(d)),
         ("usage_table", rs.usage_table(d), sh.usage_table(d)),
         (
             "is_auth_failure",
@@ -321,10 +340,12 @@ fn claude_matches_bash() {
 // ── run ────────────────────────────────────────────────────────────────────
 
 /// Environment variables that differ by construction: bash's own
-/// (`PWD`, `SHLVL`, `_`), `OLDPWD` (bash's `cd` exports the caller's
-/// cwd, which `core` never reads: a recorded departure) and the record
-/// directory, one per side.
-const MASK: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_", "FAKE_RECORD"];
+/// (`SHLVL`, `_`), `OLDPWD` (bash's `cd` exports the caller's cwd, which
+/// `core` never reads: a recorded departure) and the record directory,
+/// one per side. `PWD` is compared after a `cd` into an absolute
+/// directory; otherwise it is the caller's, masked too.
+const MASK: &[&str] = &["OLDPWD", "SHLVL", "_", "FAKE_RECORD"];
+const MASK_PWD: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_", "FAKE_RECORD"];
 
 /// `ai_run` from the file, the prompt read from a file with builtins only
 /// (the path may hold nothing but the fake CLI).
@@ -344,9 +365,25 @@ enum OnPath {
 #[derive(Clone, Copy)]
 enum Workdir {
     None,
+    /// `Some("")`: bash's `""`.
+    Empty,
     Dir,
+    /// `<root>/wd/./sub//../`: bash's `PWD` is `<root>/wd`.
+    Unnormalised,
+    /// `/<root>/wd`, two leading slashes, which bash's `PWD` keeps.
+    DoubleSlash,
     File,
     Missing,
+}
+
+impl Workdir {
+    /// A `cd` happens (bash sets `PWD`).
+    fn chdirs(self) -> bool {
+        matches!(
+            self,
+            Workdir::Dir | Workdir::Unnormalised | Workdir::DoubleSlash
+        )
+    }
 }
 
 struct Case {
@@ -401,6 +438,13 @@ fn cases(root: &Path) -> Vec<Case> {
         with("model", &|_| {}),
         with("empty model", &|c| c.model = ""),
         with("workdir directory", &|c| c.workdir = Workdir::Dir),
+        with("workdir unnormalised", &|c| {
+            c.workdir = Workdir::Unnormalised
+        }),
+        with("workdir with two leading slashes", &|c| {
+            c.workdir = Workdir::DoubleSlash
+        }),
+        with("workdir empty", &|c| c.workdir = Workdir::Empty),
         with("workdir file", &|c| c.workdir = Workdir::File),
         with("workdir missing", &|c| c.workdir = Workdir::Missing),
         with("req.env set", &|c| {
@@ -442,7 +486,10 @@ fn cli_path(root: &Path, on: OnPath) -> OsString {
 fn workdir(root: &Path, w: Workdir) -> Option<PathBuf> {
     match w {
         Workdir::None => None,
+        Workdir::Empty => Some(PathBuf::new()),
         Workdir::Dir => Some(root.join("wd")),
+        Workdir::Unnormalised => Some(format!("{}/wd/./sub//../", root.display()).into()),
+        Workdir::DoubleSlash => Some(format!("/{}/wd", root.display()).into()),
         Workdir::File => Some(root.join("cli-stdout")),
         Workdir::Missing => Some(root.join("nowhere")),
     }
@@ -468,10 +515,11 @@ fn request(root: &Path, side: &str, c: &Case) -> RunRequest {
     }
 }
 
-fn outcome(req: &RunRequest, status: i32) -> Outcome {
+fn outcome(req: &RunRequest, c: &Case, status: i32) -> Outcome {
+    let mask = if c.workdir.chdirs() { MASK } else { MASK_PWD };
     Outcome {
         status,
-        record: fakecli::read(&req.json_out.parent().unwrap().join("rec"), MASK),
+        record: fakecli::read(&req.json_out.parent().unwrap().join("rec"), mask),
         json: fs::read(&req.json_out).ok(),
         err: fs::read(&req.err_out).ok(),
     }
@@ -480,7 +528,7 @@ fn outcome(req: &RunRequest, status: i32) -> Outcome {
 fn rust_side(root: &Path, c: &Case) -> Outcome {
     let req = request(root, "rust", c);
     let status = Claude::new(Some(cli_path(root, c.path))).run(&req).unwrap();
-    outcome(&req, status)
+    outcome(&req, c, status)
 }
 
 /// The outcome, and bash's own stderr (job notices such as `Terminated`).
@@ -506,7 +554,7 @@ fn bash_side(root: &Path, c: &Case) -> (Outcome, String) {
     let status = out.status.code().expect("bash exits");
     fs::remove_file(&prompt).unwrap();
     (
-        outcome(&req, status),
+        outcome(&req, c, status),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
 }
@@ -524,7 +572,7 @@ fn claude_run_matches_bash() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     fakecli::install(&root.join("bin"), "claude");
-    for d in ["empty", "wd"] {
+    for d in ["empty", "wd", "wd/sub"] {
         fs::create_dir(root.join(d)).unwrap();
     }
     fs::write(root.join("cli-stdout"), "{\"result\":\"ok\"}\n").unwrap();
