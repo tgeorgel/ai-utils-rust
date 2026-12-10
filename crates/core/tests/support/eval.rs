@@ -117,6 +117,7 @@ pub fn ctx(fx: &Fixture, cfg: &str) -> Ctx {
         tree: Tree::new(fx.tasks()),
         cfg: Config::parse(cfg, &home),
         providers_dir: Some(fx.root().join("app/providers")),
+        cli_path: None,
         home,
     }
 }

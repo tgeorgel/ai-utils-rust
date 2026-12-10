@@ -866,6 +866,7 @@ fn prune_isolated_worktrees_output() {
         tree: Tree::new(rust.tasks()),
         cfg: Config::default(),
         providers_dir: None,
+        cli_path: None,
         home: rust.root().to_path_buf(),
     };
     let (mut o, mut e) = (Vec::new(), Vec::new());
@@ -898,6 +899,7 @@ fn prune_command_matches_bash() {
         tree: Tree::new(rust.tasks()),
         cfg: Config::default(),
         providers_dir: None,
+        cli_path: None,
         home: rust.root().to_path_buf(),
     };
     let mut seen = Vec::new();

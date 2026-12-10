@@ -152,6 +152,7 @@ fn ctx(root: &Path) -> Ctx {
         tree: Tree::new(root),
         cfg: Config::parse("", root),
         providers_dir: None,
+        cli_path: None,
         home: root.to_path_buf(),
     }
 }

@@ -84,6 +84,7 @@ fn ctx(root: &Path, config: &str) -> Ctx {
         tree: Tree::new(root),
         cfg: Config::parse(config, root),
         providers_dir: None,
+        cli_path: None,
         home: root.to_path_buf(),
     }
 }

@@ -3,6 +3,9 @@
 //!
 //! This is the only module tree allowed to name a vendor.
 
+pub mod claude;
+pub mod cli;
+pub mod grep;
 /// The jq subset the compiled providers read captures with. Public only so
 /// `tests/jq_diff.rs` can reach it.
 #[doc(hidden)]
@@ -51,7 +54,8 @@ pub trait Provider: Send + Sync {
     fn json_text(&self, capture: &Path) -> String;
     /// `ai_json_text` printed as it is, not inside `$(...)`: the bytes bash
     /// appends to the report of an auth failure. The default is the text
-    /// plus one newline, nothing when the text is empty.
+    /// plus one newline, nothing when the text is empty; every compiled
+    /// provider overrides it with jq's output as it is.
     fn json_text_raw(&self, capture: &Path) -> Vec<u8> {
         let text = self.json_text(capture);
         if text.is_empty() {

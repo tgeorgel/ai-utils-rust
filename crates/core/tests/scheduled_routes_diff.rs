@@ -530,6 +530,7 @@ fn run_cases(cases: &[Case]) {
             tree: Tree::new(rs.join("tasks")),
             cfg: Config::parse(&cfg, root),
             providers_dir: None,
+            cli_path: None,
             home: root.to_path_buf(),
         };
         let settings = Settings::from_config(&ctx.cfg);

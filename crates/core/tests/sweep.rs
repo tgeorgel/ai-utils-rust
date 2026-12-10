@@ -141,6 +141,7 @@ fn env_with(cfg: &str) -> Env {
             cfg: Config::parse(cfg, &home),
             tree,
             providers_dir: Some(prov),
+            cli_path: None,
             home,
         },
         d,

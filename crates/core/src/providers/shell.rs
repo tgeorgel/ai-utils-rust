@@ -117,7 +117,7 @@ impl Provider for ShellProvider {
             .call("ai_run", &args)
             .envs(req.env.iter().map(|(k, v)| (k, v)))
             .status()?;
-        Ok(exit_code(status))
+        Ok(super::cli::exit_code(status))
     }
 
     fn json_text(&self, capture: &Path) -> String {
@@ -163,16 +163,4 @@ impl Provider for ShellProvider {
             .map(|o| captured(&o))
             .unwrap_or_default()
     }
-}
-
-/// The status bash would report: the exit code, or 128 + signal.
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    status.code().unwrap_or(-1)
 }

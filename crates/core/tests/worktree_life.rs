@@ -713,6 +713,7 @@ fn prune_projects(fx: &Fixture) -> (Ctx, Vec<PathBuf>) {
         tree: t,
         cfg: Config::default(),
         providers_dir: None,
+        cli_path: None,
         home: fx.root().to_path_buf(),
     };
     (ctx, repos)
@@ -774,6 +775,7 @@ fn prune_isolated_worktrees_without_projects() {
         tree: Tree::new(fx.root().join("missing")),
         cfg: Config::default(),
         providers_dir: None,
+        cli_path: None,
         home: fx.root().to_path_buf(),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());

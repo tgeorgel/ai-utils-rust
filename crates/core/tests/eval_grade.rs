@@ -496,6 +496,7 @@ fn grader_provider_resolves_under_ctx_home() {
         tree: ai_core::tree::Tree::new(fx.tasks()),
         cfg: ai_core::config::Config::parse(&cfg, &home),
         providers_dir: None,
+        cli_path: None,
         home,
     };
     let args = EvalArgs {

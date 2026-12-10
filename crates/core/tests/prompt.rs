@@ -118,6 +118,7 @@ fn env(task: &str, project_extra: &str) -> Env {
         tree: Tree::new(&root),
         cfg: Config::parse("", &home),
         providers_dir: None,
+        cli_path: None,
         home,
     };
     Env {

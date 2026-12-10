@@ -19,6 +19,7 @@ pub mod brief;
 pub mod briefrun;
 pub mod diff;
 pub mod eval;
+pub mod fakecli;
 pub mod g0;
 pub mod gitrepo;
 pub mod history;

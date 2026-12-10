@@ -428,6 +428,7 @@ fn rust_side(fx: &Fixture, sc: &Scenario) -> Side {
         tree: Tree::new(fx.tasks()),
         cfg: Config::parse(sc.config, &home),
         providers_dir: Some(fx.root().join("app/providers")),
+        cli_path: None,
         home,
     };
     let args: Vec<String> = sc.args.iter().map(|a| resolve(fx, a)).collect();

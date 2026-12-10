@@ -86,6 +86,7 @@ fn rust_loop(root: &Path, bash_log: &Path) -> Vec<String> {
         tree: Tree::new(root.join("tasks")),
         cfg: Config::parse("default_runner=alpha\n", &home),
         providers_dir: Some(root.join("app/providers")),
+        cli_path: None,
         home,
     };
     let (sessions, notifier, spawner) = (NoSessions, Silent, Recorder::default());

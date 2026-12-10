@@ -72,6 +72,7 @@ impl Fx {
             tree: Tree::new(home.join("tasks")),
             cfg: Config::parse(cfg, &home),
             providers_dir: Some(providers),
+            cli_path: None,
             home,
         };
         Fx { dir, ctx }

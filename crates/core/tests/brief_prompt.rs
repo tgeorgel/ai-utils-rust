@@ -129,6 +129,7 @@ fn env(brief: &str, projects: &[(&str, &str)]) -> Env {
         tree: Tree::new(&root),
         cfg: Config::parse("", &home),
         providers_dir: None,
+        cli_path: None,
         home,
     };
     Env {

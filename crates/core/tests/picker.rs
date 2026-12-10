@@ -53,6 +53,7 @@ fn env_with(cfg: &str) -> Env {
             tree: t,
             cfg,
             providers_dir: Some(prov),
+            cli_path: None,
             home,
         },
         _d: d,
