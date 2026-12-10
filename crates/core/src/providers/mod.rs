@@ -5,7 +5,9 @@
 
 pub mod claude;
 pub mod cli;
+pub mod codex;
 pub mod grep;
+pub mod grok;
 /// The jq subset the compiled providers read captures with. Public only so
 /// `tests/jq_diff.rs` can reach it.
 #[doc(hidden)]

@@ -43,6 +43,21 @@ pub fn field_or<'a>(
     }
 }
 
+/// `.F1 // .F2 // … // "DEFAULT"`
+pub fn fields_or<'a>(
+    fields: &'a [&'a str],
+    default: &'a str,
+) -> impl FnMut(&Value, &mut Emit<'_>) -> Result<(), Error> + 'a {
+    let paths: Vec<&[&str]> = fields.iter().map(std::slice::from_ref).collect();
+    move |doc, out| {
+        match jq::first_truthy(doc, &paths)? {
+            Some(v) => out.value(v),
+            None => out.string(default),
+        }
+        Ok(())
+    }
+}
+
 /// `jq -e '(.modelUsage // empty) | length > 0'`
 pub fn usage_check(doc: &Value, out: &mut Emit<'_>) -> Result<(), Error> {
     if let Some(m) = jq::first_truthy(doc, &[&["modelUsage"]])? {
