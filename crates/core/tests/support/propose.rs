@@ -275,9 +275,15 @@ pub fn bash_side(px: &Px, mode: Mode, slug: &str) -> Side {
 pub fn rust_side_wait(px: &Px, mode: Mode, slug: &str, lock_wait: Duration) -> Side {
     let ctx = px.ctx();
     let notifier = LogNotifier::default();
+    let utc = |e: i64| {
+        chrono::DateTime::from_timestamp(e, 0)
+            .unwrap()
+            .fixed_offset()
+    };
     let deps = ProposeDeps {
         notifier: &notifier,
         now: &fixed_now,
+        local_time: &utc,
         lock_wait,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());

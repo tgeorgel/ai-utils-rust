@@ -167,6 +167,7 @@ fn rust_run(fx: &Fixture, cfg: &str, task: &Path) -> RunOutcome {
         notifier: &notifier as &dyn Notifier,
         proposals: &proposals,
         now: &fixed_now,
+        local_time: &support::utc_local,
         project_lock_wait: None,
     };
     let args = RunArgs {

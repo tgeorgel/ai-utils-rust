@@ -1,17 +1,28 @@
 //! An in-process provider for tests: replays a script of outcomes and
 //! records every request. Not loadable by name.
 
+use super::limit::{UsageLimit, effective_reset};
 use super::{Provider, RunRequest};
+use chrono::{DateTime, FixedOffset};
 use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// One scripted `run`: exit status and the stdout capture to write.
+/// One scripted `run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
+    /// Exit status and the stdout capture to write.
     Exit(i32, String),
+    /// The CLI's usage limit, with a reset epoch or none: exit 1, an empty
+    /// stdout capture, and `STUB-LIMIT <epoch>` (or `STUB-LIMIT -`) on the
+    /// err capture.
+    Limit(Option<i64>),
 }
+
+/// The marker line the stub's `usage_limit` looks for, in either capture.
+const LIMIT_TAG: &str = "STUB-LIMIT ";
 
 #[derive(Debug, Default)]
 pub struct Stub {
@@ -56,11 +67,16 @@ impl Provider for Stub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .pop_front();
-        let Some(Outcome::Exit(code, stdout)) = next else {
-            return Err(io::Error::other("stub provider: script exhausted"));
+        let (code, stdout, stderr) = match next {
+            Some(Outcome::Exit(code, stdout)) => (code, stdout, String::new()),
+            Some(Outcome::Limit(reset)) => {
+                let r = reset.map_or_else(|| "-".to_owned(), |e| e.to_string());
+                (1, String::new(), format!("{LIMIT_TAG}{r}\n"))
+            }
+            None => return Err(io::Error::other("stub provider: script exhausted")),
         };
         std::fs::write(&req.json_out, stdout)?;
-        std::fs::write(&req.err_out, "")?;
+        std::fs::write(&req.err_out, stderr)?;
         Ok(code)
     }
 
@@ -81,6 +97,27 @@ impl Provider for Stub {
 
     fn is_auth_failure(&self, capture: &Path) -> bool {
         read(capture).contains("STUB-AUTH-FAIL")
+    }
+
+    /// A `STUB-LIMIT <epoch>` line in either capture; `-` or anything not
+    /// a number is no reset time.
+    fn usage_limit(
+        &self,
+        json: &Path,
+        err: &Path,
+        now: SystemTime,
+        _local: &dyn Fn(i64) -> DateTime<FixedOffset>,
+    ) -> Option<UsageLimit> {
+        let text = format!("{}\n{}", read(json), read(err));
+        let line = text.lines().find_map(|l| l.strip_prefix(LIMIT_TAG))?;
+        let reset = line
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(|e| UNIX_EPOCH + Duration::from_secs(e));
+        Some(UsageLimit {
+            reset: effective_reset(reset, now),
+        })
     }
 
     fn model_alias(&self, raw: &str) -> String {

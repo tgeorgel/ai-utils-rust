@@ -150,6 +150,45 @@ fn failures_exit_1_write_nothing() {
     assert_eq!(s.out(), "");
 }
 
+/// A usage limit (the stub's `limit=` line, read by its `ai_usage_limit`):
+/// the reset in local time, or none given; exit 1 as on auth; no marker.
+/// An auth hit beside a limit reads as auth.
+#[test]
+fn usage_limit_exits_1_writes_no_marker() {
+    let ax = fixture();
+    let fixed = support::launcher::FIXED_EPOCH;
+    // 09:41 UTC + 3 h 19 min = 13:00.
+    let reset = fixed + 3 * 3_600 + 19 * 60;
+    let inv = Inv::ask("mail", &["hi"]).now(fixed_now());
+    for (rc, stderr, body, line) in [
+        (
+            1,
+            None,
+            format!("limit={reset}\n"),
+            "ai-ask: runner 'stub' hit its usage limit (resets 13:00)\n",
+        ),
+        (
+            1,
+            None,
+            "limit=\n".to_owned(),
+            "ai-ask: runner 'stub' hit its usage limit (no reset time given)\n",
+        ),
+        (
+            1,
+            Some("STUB-AUTH-FAIL"),
+            format!("limit={reset}\n"),
+            "ai-ask: auth failure on runner 'stub'\n",
+        ),
+    ] {
+        ax.answer(rc, stderr, body);
+        let s = assert_untouched(&ax, line, || rust_side(&ax, &inv));
+        assert_eq!(s.status, 1, "{s:?}");
+        assert_eq!(s.err(), line);
+        assert_eq!(s.out(), "");
+        assert!(!ax.path("tasks/.auth-cooldown-stub").exists());
+    }
+}
+
 /// The cooldown is judged against the injected clock: a marker stamped at
 /// a fixed instant pauses the runner 29 minutes later (30 configured),
 /// not 31 minutes later.

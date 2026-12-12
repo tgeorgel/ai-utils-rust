@@ -91,6 +91,14 @@ pub fn fake_now_fixed() -> DateTime<FixedOffset> {
     DateTime::<Local>::from(fake_now().0).fixed_offset()
 }
 
+/// `date -d @<epoch>`: the local zone's time of an epoch.
+pub fn local_time(epoch: i64) -> DateTime<FixedOffset> {
+    DateTime::from_timestamp(epoch, 0)
+        .unwrap()
+        .with_timezone(&Local)
+        .fixed_offset()
+}
+
 /// The config lines a jobs tree adds: the journal under the fixture root,
 /// the recording mailer, an `@example.test` operator.
 pub const JOBS_CONFIG: &str =
@@ -98,6 +106,13 @@ pub const JOBS_CONFIG: &str =
 
 pub fn advance(minutes: u64) {
     OFFSET.set(OFFSET.get() + Duration::from_secs(minutes * 60));
+}
+
+/// Moves the fake clock to `minutes` after the test's start (never back).
+pub fn advance_to(minutes: u64) {
+    let to = Duration::from_secs(minutes * 60);
+    assert!(to >= OFFSET.get(), "the fake clock never goes back");
+    OFFSET.set(to);
 }
 
 struct NoSessions;
@@ -164,6 +179,7 @@ impl BriefSpawner for Decomposer<'_> {
         let deps = BriefDeps {
             notifier: &g.notifications,
             now: &now,
+            local_time: &local_time,
         };
         let args = DecomposeArgs {
             brief_file: &l.brief_file,
@@ -199,6 +215,7 @@ impl G0 {
         let deps = ProposeDeps {
             notifier: &self.notifications,
             now: &fake_now_fixed,
+            local_time: &local_time,
             lock_wait: Duration::from_secs(5),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -297,6 +314,7 @@ impl G0 {
         let deps = JobsDeps {
             notifier: &self.notifications,
             now,
+            local_time: &local_time,
             path: Some(path.as_os_str()),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -475,6 +493,7 @@ impl G0 {
             notifier: &self.notifications,
             proposals: &Drafter(self),
             now: &now,
+            local_time: &local_time,
             project_lock_wait: Some(Duration::from_secs(5)),
         };
         let args = RunArgs {

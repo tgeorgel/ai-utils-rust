@@ -12,15 +12,18 @@ pub mod grok;
 /// `tests/jq_diff.rs` can reach it.
 #[doc(hidden)]
 pub mod jq;
+pub mod limit;
 pub(crate) mod programs;
 pub mod shell;
 pub mod stub;
 
 use crate::config::Config;
+use chrono::{DateTime, FixedOffset};
+use limit::UsageLimit;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// One headless agent call (`ai_run PROMPT MODEL_ID WORKDIR TIMEOUT_SEC JSON_OUT ERR_OUT`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +74,21 @@ pub trait Provider: Send + Sync {
     /// A `## Token Usage` fragment.
     fn usage_table(&self, capture: &Path) -> String;
     fn is_auth_failure(&self, capture: &Path) -> bool;
+    /// A usage limit the CLI reported in `json` (stdout) or `err` (stderr),
+    /// read from a CLI-level error only, never from agent prose in a
+    /// completed result. The reset is [`limit::parse_reset`]'s, against
+    /// `now` and `local`. Call sites check it after `is_auth_failure`, so
+    /// an auth hit wins. The default (a provider that cannot tell): `None`.
+    fn usage_limit(
+        &self,
+        json: &Path,
+        err: &Path,
+        now: SystemTime,
+        local: &dyn Fn(i64) -> DateTime<FixedOffset>,
+    ) -> Option<UsageLimit> {
+        let _ = (json, err, now, local);
+        None
+    }
     fn model_alias(&self, raw: &str) -> String;
     /// Appended to the shared preamble; the task file is read only.
     fn preamble_extra(&self, task_file: &Path) -> String;

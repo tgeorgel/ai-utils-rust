@@ -101,6 +101,7 @@ fn send_failure_after_first_message() {
     let deps = JobsDeps {
         notifier: &notifier,
         now: &fixed_now,
+        local_time: &support::utc_local,
         path: Some(OsStr::new("/usr/bin:/bin")),
     };
     let text = b"===MESSAGE===\nsubject: one\n---\nfirst\n===END===\n\

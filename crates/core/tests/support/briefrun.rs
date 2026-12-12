@@ -273,6 +273,7 @@ pub fn rust_side_at(
     let deps = BriefDeps {
         notifier: &notifier,
         now,
+        local_time: &super::utc_local,
     };
     let args = DecomposeArgs {
         brief_file: path,

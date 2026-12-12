@@ -538,6 +538,7 @@ fn run_cases(cases: &[Case]) {
         let deps = JobsDeps {
             notifier: &notifier,
             now: &fixed_now,
+            local_time: &support::utc_local,
             path: Some(std::ffi::OsStr::new("/usr/bin:/bin")),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());

@@ -14,29 +14,40 @@
 //!   (a quirk of the file, reproduced): a completed grok capture whose text
 //!   quotes a third party's 401 still matches `broad`. jq is assumed
 //!   installed (the file's `command -v jq`).
+//! - `usage_limit` (new, no bash counterpart): [`LIMIT`] on stderr, or in
+//!   the JSON capture only when it parses and its `.text` is empty. Unlike
+//!   the auth check, a completed `.text` quoting a limit is never one.
 //! - `ai_model_alias`: `build`, case-sensitive; anything else echoed.
 //! - `ai_preamble_extra`: empty.
 
 use super::grep::{self, grep_ie};
 use super::jq::{self, Emit, Error, Opts, Value};
+use super::limit::{self, UsageLimit};
 use super::programs::{
     field_or, field_or_empty, fields_or, jq_file, or_na, subst, usage_check, usage_rows,
 };
 use super::{Provider, RunRequest, cli};
+use chrono::{DateTime, FixedOffset};
 use regex::bytes::Regex;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 /// `ai_is_auth_failure`'s `strong` set, as written in `grok.sh`.
 pub const STRONG: &str = "API Error: 401|XAI_API_KEY|couldn.?t (start|create) session";
 /// `ai_is_auth_failure`'s `broad` set, as written in `grok.sh`.
 pub const BROAD: &str = "HTTP 401|status.?401|Invalid authentication|authentication (failed|error|required)|Failed to authenticate|not authenticated|Unauthorized|OAuth token|invalid.?api.?key|missing.?api.?key|auth.*(expired|invalid)";
 
+/// The usage-limit wordings (unverified: no real capture shows one; see
+/// [`limit`]). Matched like `grep -qiE`, line by line.
+pub const LIMIT: &str = "usage limit|rate.?limit(ed| exceeded| reached)|(^|[^0-9])429([^0-9]|$)";
+
 static STRONG_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(STRONG));
 static BROAD_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(BROAD));
+static LIMIT_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(LIMIT));
 
 const TABLE_HEAD: &str = "## Token Usage\n\n| Model | Input | Output | Cache Read | Cost |\n|-------|-------|--------|------------|------|\n";
 const UNPARSEABLE: &str = "| (unparseable) | n/a | n/a | n/a | $n/a |\n";
@@ -162,6 +173,23 @@ impl Provider for Grok {
             return false;
         }
         grep::any_line(&bytes, &BROAD_RE)
+    }
+
+    fn usage_limit(
+        &self,
+        json: &Path,
+        err: &Path,
+        now: SystemTime,
+        local: &dyn Fn(i64) -> DateTime<FixedOffset>,
+    ) -> Option<UsageLimit> {
+        let text = limit::err_hit(err, &LIMIT_RE).or_else(|| {
+            let bytes = fs::read(json).ok().filter(|_| json.is_file())?;
+            let text = jq::run(&bytes, RAW, field_or_empty("text"));
+            (text.status == 0 && subst(&text.stdout).is_empty())
+                .then_some(bytes)
+                .and_then(|b| limit::text_hit(b, &LIMIT_RE))
+        })?;
+        Some(limit::limit_from(&text, now, local))
     }
 
     fn model_alias(&self, raw: &str) -> String {

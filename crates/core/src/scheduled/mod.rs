@@ -24,8 +24,9 @@ use crate::job::{
 };
 use crate::notify::Notifier;
 use crate::picker::providers_dir;
+use crate::providers::limit::{effective_reset, local_minute, pause_runner};
 use crate::providers::{RunRequest, load_provider};
-use crate::run::{io_text, touch};
+use crate::run::io_text;
 use crate::taskfile::field;
 use chrono::{DateTime, FixedOffset};
 use std::ffi::{OsStr, OsString};
@@ -132,6 +133,8 @@ pub struct JobsDeps<'a> {
     pub notifier: &'a dyn Notifier,
     /// Read wherever bash calls `date`.
     pub now: &'a dyn Fn() -> DateTime<FixedOffset>,
+    /// The local time of an epoch: a usage limit's reset time.
+    pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
     /// The inherited `PATH`; the call env and the mail command get
     /// `<home>/.local/bin:<path>`.
     pub path: Option<&'a OsStr>,
@@ -261,7 +264,7 @@ pub(super) fn show_prompt(out: &mut dyn Write, slug: &str, prompt: &str) {
 /// `deps.now` is in production. A window that is not a plain number makes
 /// `find` fail, so nothing is active; this is why
 /// `picker::runner_available`, which falls back to 30, is not reused.
-pub(crate) fn cooldown_active(ctx: &Ctx, runner: &str, now: SystemTime) -> bool {
+pub fn cooldown_active(ctx: &Ctx, runner: &str, now: SystemTime) -> bool {
     let Some(marker) = ctx.tree.cooldown_path(runner) else {
         return false;
     };
@@ -376,9 +379,11 @@ pub(super) fn agent_call(
         }
     };
 
+    let now = SystemTime::from((deps.now)());
+    let cooldown = Duration::from_secs(ctx.cfg.auth_cooldown_min().saturating_mul(60));
     if provider.is_auth_failure(json.path()) || provider.is_auth_failure(errf.path()) {
         if let Some(marker) = ctx.tree.cooldown_path(runner)
-            && let Err(e) = touch(&marker)
+            && let Err(e) = pause_runner(&marker, None, now, cooldown)
         {
             report(err, &marker, &e);
         }
@@ -392,6 +397,29 @@ pub(super) fn agent_call(
         deps.notifier.critical(
             &format!("ai-scheduled [{runner}]: Auth Failure"),
             &format!("{label} '{slug}' deferred: re-authenticate this runner."),
+        );
+        return Answer::Done(DispatchStatus::Ok);
+    }
+    if let Some(limit) = provider.usage_limit(json.path(), errf.path(), now, deps.local_time) {
+        if let Some(marker) = ctx.tree.cooldown_path(runner)
+            && let Err(e) = pause_runner(&marker, Some(&limit), now, cooldown)
+        {
+            report(err, &marker, &e);
+        }
+        drop((json, errf));
+        let until = effective_reset(limit.reset, now).map_or_else(
+            || "the cooldown ends".to_owned(),
+            |r| local_minute(r, deps.local_time),
+        );
+        log(
+            out,
+            &format!(
+                "job '{slug}': usage limit on runner '{runner}' — deferred, no state write, that runner paused until {until}"
+            ),
+        );
+        deps.notifier.critical(
+            &format!("ai-scheduled [{runner}]: Usage Limit"),
+            &format!("{label} '{slug}' deferred: {runner} is paused until {until}."),
         );
         return Answer::Done(DispatchStatus::Ok);
     }

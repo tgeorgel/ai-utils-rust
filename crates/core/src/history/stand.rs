@@ -15,6 +15,7 @@ use crate::brief::text::{is_space, records};
 use crate::ctx::Ctx;
 use crate::oneshot;
 use crate::picker::providers_dir;
+use crate::providers::limit::resets_note;
 use crate::providers::load_provider;
 use crate::run::io_text;
 use crate::scheduled::{concat, cooldown_active};
@@ -217,10 +218,22 @@ fn generate(
     }
     let prompt = String::from_utf8_lossy(&prompt(&p.name, &input)).into_owned();
     let timeout = Duration::from_secs(TIMEOUT_MIN * 60);
-    let answer = oneshot::call(provider.as_ref(), prompt, model, timeout)
-        .map_err(|e| format!("{runner}: {}", io_text(&e)))?;
+    let now = || SystemTime::from((deps.now)());
+    let answer = oneshot::call(
+        provider.as_ref(),
+        prompt,
+        model,
+        timeout,
+        &now,
+        deps.local_time,
+    )
+    .map_err(|e| format!("{runner}: {}", io_text(&e)))?;
     if answer.auth {
         return Err(format!("auth failure on runner '{runner}'"));
+    }
+    if let Some(l) = &answer.limit {
+        let note = resets_note(l, deps.local_time);
+        return Err(format!("runner '{runner}' hit its usage limit ({note})"));
     }
     if answer.rc == 124 {
         return Err(format!("timed out after {TIMEOUT_MIN}m"));

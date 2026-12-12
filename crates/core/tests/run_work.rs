@@ -72,6 +72,7 @@ fn exit_codes() {
         RunOutcome::Deferred(Deferral::Interrupted { status: 124 }),
         RunOutcome::Deferred(Deferral::GraderAuth),
         RunOutcome::Deferred(Deferral::TestTimeout),
+        RunOutcome::Deferred(Deferral::UsageLimit { reset: None }),
     ];
     for o in zero {
         assert_eq!(exit_code(&o), 0, "{o:?}");
@@ -130,6 +131,7 @@ fn run_with(
         notifier: &notifier,
         proposals: &proposals,
         now,
+        local_time: &support::utc_local,
         project_lock_wait: None,
     };
     let args = ai_core::run::RunArgs {
@@ -431,6 +433,7 @@ fn model_read_after_the_lock_wait() {
         notifier: &notifier,
         proposals: &proposals,
         now: &fixed_now,
+        local_time: &support::utc_local,
         project_lock_wait: Some(Duration::from_secs(10)),
     };
     let args = ai_core::run::RunArgs {

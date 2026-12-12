@@ -168,6 +168,23 @@ fn failures_write_nothing_pause_nothing() {
             "auth failure on runner 'stub', no proposal for 2026-11-06_first",
         ),
         (124, "", "no answer within 10m for 2026-11-06_first"),
+        // A usage limit (the stub's `limit=` line), with and without a
+        // reset: 09:41 UTC + 3 h 19 min. An auth hit beside one is auth.
+        (
+            1,
+            "limit=1796562000\n",
+            "runner 'stub' hit its usage limit (resets 13:00)",
+        ),
+        (
+            1,
+            "limit=\n",
+            "runner 'stub' hit its usage limit (no reset time given)",
+        ),
+        (
+            1,
+            "limit=1796562000\nSTUB-AUTH-FAIL\n",
+            "auth failure on runner 'stub', no proposal for 2026-11-06_first",
+        ),
     ] {
         answer(&px, rc, ans);
         let s = rust_side(&px, Mode::Draft, "first");

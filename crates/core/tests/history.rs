@@ -365,6 +365,42 @@ fn auth_failure_no_cooldown_marker() {
     assert!(!hx.t(".auth-cooldown-stub").exists());
 }
 
+/// A usage limit: the reason shown, as on auth, and no marker written.
+#[test]
+fn usage_limit_no_cooldown_marker() {
+    let hx = paragraph_fixture();
+    view(&hx, &Inv::view("demo"));
+    // 09:41 UTC + 3 h 19 min = 13:00.
+    let reset = support::launcher::FIXED_EPOCH + 3 * 3_600 + 19 * 60;
+    for (n, (body, why)) in [
+        (
+            format!("limit={reset}\n"),
+            "runner 'stub' hit its usage limit (resets 13:00)",
+        ),
+        (
+            "limit=\n".to_owned(),
+            "runner 'stub' hit its usage limit (no reset time given)",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        hx.task(
+            &format!("done/2026-10-06_11-0{n}_2026-10-06_limit-{n}.task.md"),
+            "demo",
+            None,
+        );
+        hx.answer(1, None, body);
+        let s = view(&hx, &Inv::view("demo"));
+        assert!(
+            s.out().contains(&format!("could not refresh: {why}")),
+            "{}",
+            s.out()
+        );
+        assert!(!hx.t(".auth-cooldown-stub").exists());
+    }
+}
+
 #[test]
 fn cooldown_runner_not_called() {
     let hx = paragraph_fixture();

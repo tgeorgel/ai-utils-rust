@@ -31,6 +31,14 @@ pub mod wtrun;
 
 use std::path::Path;
 
+/// `date -d @<epoch>` under `TZ=UTC`, as every bash fixture runs: the
+/// `local_time` the Rust side of a parity test gets.
+pub fn utc_local(epoch: i64) -> chrono::DateTime<chrono::FixedOffset> {
+    chrono::DateTime::from_timestamp(epoch, 0)
+        .unwrap()
+        .fixed_offset()
+}
+
 /// Masks run-dependent text so bash and Rust output can be compared: every
 /// local timestamp matching `\d{4}-\d{2}-\d{2}[ _]\d{2}[:-]\d{2}(:\d{2})?`
 /// becomes `<TS>`, and the absolute fixture tree path becomes `<TREE>`.

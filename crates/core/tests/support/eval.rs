@@ -190,6 +190,8 @@ pub fn rust_on(s: &Setup, inv: &Inv) -> Outcome {
         model_flag: inv.model_flag,
         worktree: inv.worktree,
         env: &env,
+        now: &std::time::SystemTime::now,
+        local_time: &super::utc_local,
     };
     let mut err = Vec::new();
     let ev = evaluate(&ctx(&s.fx, &s.cfg), &args, &mut err);

@@ -18,11 +18,12 @@ use super::text::{is_space, records};
 use crate::ctx::Ctx;
 use crate::notify::Notifier;
 use crate::picker::providers_dir;
+use crate::providers::limit::{UsageLimit, effective_reset, local_minute, pause_runner};
 use crate::providers::{Provider, RunRequest, load_provider};
 use crate::queue::{task_name, task_stem};
-use crate::run::{io_text, mv, realpath_m, touch};
+use crate::run::{io_text, mv, realpath_m};
 use crate::taskfile::model_from_task;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,8 @@ pub struct BriefDeps<'a> {
     /// The wall clock (for `date +%s`) and local time (for the formatted
     /// dates); read at every bash `date` call.
     pub now: &'a dyn Fn() -> (SystemTime, NaiveDateTime),
+    /// The local time of an epoch: a usage limit's reset time.
+    pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +61,11 @@ pub enum DecomposeOutcome {
     },
     /// The call reported an auth failure: brief restored, cooldown set.
     AuthDeferred,
+    /// The call reported a usage limit: brief restored, the runner paused
+    /// until `reset` (the effective one), or for the cooldown.
+    UsageLimitDeferred {
+        reset: Option<SystemTime>,
+    },
     Failed(BriefFailure),
     NotFound,
     NoRunner,
@@ -89,7 +97,9 @@ pub enum BriefFailure {
 /// The process exit status of a run.
 pub fn exit_code(o: &DecomposeOutcome) -> u8 {
     match o {
-        DecomposeOutcome::Published { .. } | DecomposeOutcome::AuthDeferred => 0,
+        DecomposeOutcome::Published { .. }
+        | DecomposeOutcome::AuthDeferred
+        | DecomposeOutcome::UsageLimitDeferred { .. } => 0,
         DecomposeOutcome::Aborted { status, .. } => *status,
         _ => 1,
     }
@@ -338,6 +348,16 @@ impl Decompose<'_> {
 
     /// `restore_brief`: back to `briefs/<name>.md`, a no-op when the brief
     /// is gone or already there.
+    /// Pauses the decomposing runner through its cooldown marker: an auth
+    /// failure (`None`), or a usage limit, both at `now`.
+    fn pause(&self, limit: Option<&UsageLimit>, now: SystemTime, err: &mut dyn Write) -> Step<()> {
+        let Some(marker) = self.ctx.tree.cooldown_path(&self.decomp) else {
+            return Ok(());
+        };
+        let cooldown = Duration::from_secs(self.ctx.cfg.auth_cooldown_min().saturating_mul(60));
+        pause_runner(&marker, limit, now, cooldown).map_err(|e| abort_io(err, &marker, &e))
+    }
+
     fn restore_brief(&self, err: &mut dyn Write) -> Step<()> {
         let briefs = self.ctx.tree.briefs();
         std::fs::create_dir_all(&briefs).map_err(|e| abort_io(err, &briefs, &e))?;
@@ -422,9 +442,7 @@ impl Decompose<'_> {
         if p.is_auth_failure(&json) || p.is_auth_failure(&errf) {
             self.write_raw(&p.json_text(&json), err)?;
             self.restore_brief(err)?;
-            if let Some(marker) = ctx.tree.cooldown_path(&self.decomp) {
-                touch(&marker).map_err(|e| abort_io(err, &marker, &e))?;
-            }
+            self.pause(None, (self.deps.now)().0, err)?;
             drop(json_tmp);
             self.err_tmp = None;
             self.deps.notifier.critical(
@@ -443,6 +461,37 @@ impl Decompose<'_> {
                     .display()
             );
             return Ok(DecomposeOutcome::AuthDeferred);
+        }
+
+        // Usage limit: the same, the runner paused until its reset.
+        let now = (self.deps.now)().0;
+        if let Some(limit) = p.usage_limit(&json, &errf, now, self.deps.local_time) {
+            let reset = effective_reset(limit.reset, now);
+            let until = reset.map_or_else(
+                || "the cooldown ends".to_owned(),
+                |r| local_minute(r, self.deps.local_time),
+            );
+            self.write_raw(&p.json_text(&json), err)?;
+            self.restore_brief(err)?;
+            self.pause(Some(&limit), now, err)?;
+            drop(json_tmp);
+            self.err_tmp = None;
+            self.deps.notifier.critical(
+                &format!("ai-brief [{}]: Usage Limit", self.decomp),
+                &format!(
+                    "{} deferred: {} is paused until {until}.",
+                    self.brief_name, self.decomp
+                ),
+            );
+            let _ = writeln!(
+                out,
+                "Usage limit. Brief restored to {}",
+                ctx.tree
+                    .briefs()
+                    .join(stem_file("", &self.brief_stem, ".md"))
+                    .display()
+            );
+            return Ok(DecomposeOutcome::UsageLimitDeferred { reset });
         }
 
         if let Some(marker) = ctx.tree.cooldown_path(&self.decomp) {
@@ -516,13 +565,23 @@ impl Decompose<'_> {
             }
             let p = self.provider.as_ref();
             let mut repair_auth = 0;
+            let mut repair_limit = false;
             if p.is_auth_failure(&json) || p.is_auth_failure(&errf) {
-                if let Some(marker) = ctx.tree.cooldown_path(&self.decomp) {
-                    touch(&marker).map_err(|e| abort_io(err, &marker, &e))?;
-                }
+                self.pause(None, (self.deps.now)().0, err)?;
                 repair_auth = 1;
+            } else {
+                let now = (self.deps.now)().0;
+                if let Some(limit) = p.usage_limit(&json, &errf, now, self.deps.local_time) {
+                    self.pause(Some(&limit), now, err)?;
+                    repair_limit = true;
+                }
             }
-            let (criteria, repair_output) = if repair_status == 0 && repair_auth == 0 {
+            let (criteria, repair_output) = if repair_limit {
+                (
+                    format!("Criteria repair failed (exit {repair_status}, usage limit)."),
+                    strip(&p.json_text(&json)).to_owned(),
+                )
+            } else if repair_status == 0 && repair_auth == 0 {
                 result = result_text(p, &json);
                 let mut criteria = criteria_issues(&result);
                 if result.is_empty() || task_names(&original_draft) != task_names(&result) {

@@ -30,6 +30,7 @@ run only with `AIU_BASHREF=1` (`scripts/test-linux` sets it).
 | `test_review_views.sh` | black-box | `dtask` rows and SUGGESTIONS | 1c (`ai status`) |
 | `test_ask.sh` | black-box | `ai-ask` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7 (done: `ask_diff::ask_vendor_codex_matches_bash`); the file itself runs against the shims in 1c |
 | `test_history.sh` | mixed | black-box: `ai-history`; one white-box case sources `lib.sh` and cuts `_canon` from `ai-history` to compare it with `canonical_project` | 1b-6 (done; per-group owners below); the vendor-provider path 1b-7 (done: `history_diff::history_vendor_codex_matches_bash`); the file itself runs against the shims in 1c |
+| `fixtures/` | data | the five provider captures (`claude-result.json`, `grok-result.json`, `grok-result-nocost.json`, `auth-401.txt`, `third-party-401-result.json`) | 1b-7 (done): parsed by the compiled providers on macOS (`provider_claude::claude_fixtures_parse_identically`, `provider_grok_codex::grok_fixtures_parse_identically`; the real-looking `third-party-401-result.json` text pinned as length and sha256), and byte-compared against the bash provider files in every corpus differential on Linux (`provider_claude_diff::claude_matches_bash`, `provider_grok_codex_diff::grok_matches_bash`, `codex_matches_bash`) |
 | `test_dashboard.py` | black-box | `dashboard_view.py`, the curses viewer `dtask -w` execs | 1c (`ai status --watch`) |
 
 ## `test_worktree.sh`, case by case

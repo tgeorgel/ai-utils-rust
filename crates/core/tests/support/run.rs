@@ -158,6 +158,7 @@ pub fn rust_side(
         notifier: &notifier,
         proposals: &proposals,
         now: &fixed_now,
+        local_time: &super::utc_local,
         project_lock_wait,
     };
     let args = RunArgs {

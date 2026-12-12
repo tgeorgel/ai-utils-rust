@@ -15,10 +15,12 @@
 # and plays responses/N:
 #   rc=<n>
 #   stderr=<text>   (optional)
+#   limit=<epoch>   (optional; empty: no reset time) a usage limit, written to
+#                   the err capture as `STUB-LIMIT <epoch>` for ai_usage_limit
 #   <response text, to the end of the file>
 # A missing responses/N is reported on stderr and returns 97.
 ai_run() {
-    local dir="${stub_dir:?stub_dir is not set}" n=1 resp line2 skip=2
+    local dir="${stub_dir:?stub_dir is not set}" n=1 resp line skip=2
     mkdir -p "$dir/calls"
     while [ -e "$dir/calls/$n.prompt" ]; do n=$((n + 1)); done
     printf '%s' "$1" > "$dir/calls/$n.prompt"
@@ -36,11 +38,16 @@ ai_run() {
         printf 'script.sh: no responses/%s\n' "$n" > "$6"
         return 97
     fi
-    line2=$(sed -n '2p' "$resp")
-    case "$line2" in
-        stderr=*) printf '%s\n' "${line2#stderr=}" > "$6"; skip=3 ;;
-        *) : > "$6" ;;
-    esac
+    : > "$6"
+    while :; do
+        line=$(sed -n "${skip}p" "$resp")
+        case "$line" in
+            stderr=*) printf '%s\n' "${line#stderr=}" >> "$6" ;;
+            limit=*) printf 'STUB-LIMIT %s\n' "${line#limit=}" >> "$6" ;;
+            *) break ;;
+        esac
+        skip=$((skip + 1))
+    done
     { printf 'STUB-RESULT\n'; tail -n "+$skip" "$resp"; } > "$5"
     return "$(sed -n '1s/^rc=//p' "$resp")"
 }
@@ -54,3 +61,12 @@ ai_usage_table() { printf '## Token Usage\n\n| in | out |\n|----|-----|\n| 1 | 2
 ai_is_auth_failure() { grep -q 'STUB-AUTH-FAIL' "$1" 2>/dev/null; }
 ai_model_alias() { case "$1" in big) printf 'stub-large\n' ;; *) printf '%s\n' "$1" ;; esac; }
 ai_preamble_extra() { printf 'extra for %s\n' "$(basename "$1")"; }
+# Optional (not part of the contract): exit 0 when FILE holds a
+# `STUB-LIMIT` line, printing its epoch (nothing for `STUB-LIMIT ` or `-`).
+ai_usage_limit() {
+    local l
+    l=$(grep -m 1 '^STUB-LIMIT' "$1" 2>/dev/null) || return 1
+    l=${l#STUB-LIMIT}
+    l=${l# }
+    [ "$l" = - ] || printf '%s\n' "$l"
+}

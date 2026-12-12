@@ -10,6 +10,7 @@ use crate::locks::{LockError, lock_exclusive};
 use crate::notify::Notifier;
 use crate::oneshot;
 use crate::picker::providers_dir;
+use crate::providers::limit::resets_note;
 use crate::providers::load_provider;
 use crate::run::io_text;
 use crate::scheduled::{concat, cooldown_active, is_space};
@@ -81,6 +82,8 @@ pub struct ProposeDeps<'a> {
     pub notifier: &'a dyn Notifier,
     /// Read wherever bash calls `date`.
     pub now: &'a dyn Fn() -> DateTime<FixedOffset>,
+    /// The local time of an epoch: a usage limit's reset time.
+    pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
     /// `--apply`'s wait for `inbox.lock` (`flock -w 30`: 30 s in production).
     pub lock_wait: Duration,
 }
@@ -381,12 +384,21 @@ pub fn run(
             Ok(oneshot::Oneshot {
                 rc: 1,
                 auth: false,
+                limit: None,
                 raw: Vec::new(),
             })
         }
         Some(m) => {
             let timeout = Duration::from_secs(m.saturating_mul(60));
-            oneshot::call(provider.as_ref(), prompt, model, timeout)
+            let now = || SystemTime::from((deps.now)());
+            oneshot::call(
+                provider.as_ref(),
+                prompt,
+                model,
+                timeout,
+                &now,
+                deps.local_time,
+            )
         }
     };
     let answer = match answer {
@@ -400,6 +412,14 @@ pub fn run(
         log(
             err,
             &format!("auth failure on runner '{runner}', no proposal for {task_name}"),
+        );
+        return 1;
+    }
+    if let Some(l) = &answer.limit {
+        let note = resets_note(l, deps.local_time);
+        log(
+            err,
+            &format!("runner '{runner}' hit its usage limit ({note})"),
         );
         return 1;
     }

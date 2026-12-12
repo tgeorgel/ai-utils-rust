@@ -200,6 +200,7 @@ pub(crate) fn run_tests(
             return Err(Evaluation {
                 code: EvalCode::Fail,
                 report: None,
+                limit: None,
             });
         }
     };
@@ -209,6 +210,7 @@ pub(crate) fn run_tests(
         Evaluation {
             code: EvalCode::Fail,
             report: None,
+            limit: None,
         }
     })?;
     let section = section(task);
@@ -271,6 +273,7 @@ pub(crate) fn run_tests(
         return Err(Evaluation {
             code: EvalCode::TestTimeout,
             report: Some(timed_out_report(env.timeout_min, &cmd, &output)),
+            limit: None,
         });
     }
     if let Some((code, cmd)) = failed {
@@ -278,6 +281,7 @@ pub(crate) fn run_tests(
         return Err(Evaluation {
             code: EvalCode::Fail,
             report: Some(failed_report(code, &cmd, &output)),
+            limit: None,
         });
     }
     Ok(if ran { Tests::Passed } else { Tests::NoneRan })

@@ -348,6 +348,31 @@ fn shell_config_not_exported() {
     assert_eq!(p.model_alias("x"), "r1");
 }
 
+/// A request variable wins over a config key of the same name, as in
+/// bash, where `load_config` runs first and the later `export` wins. The
+/// other functions still see the config's value.
+#[test]
+fn shell_request_env_beats_config() {
+    let d = sh_dir(
+        "envwins",
+        "ai_run() { printf '%s' \"$AI_RUNNER\" > \"$5\"; env > \"$6\"; }\n\
+         ai_model_alias() { printf '%s\\n' \"$AI_RUNNER\"; }\n",
+    );
+    let c = cfg("AI_RUNNER=from-config\nother=kept\n");
+    let p = load_provider("envwins", Some(d.path()), &c, None).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(tmp.path());
+    req.env = vec![("AI_RUNNER".to_owned(), "from-request".to_owned())];
+    assert_eq!(p.run(&req).unwrap(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&req.json_out).unwrap(),
+        "from-request"
+    );
+    let env = std::fs::read_to_string(&req.err_out).unwrap();
+    assert!(env.lines().any(|l| l == "AI_RUNNER=from-request"), "{env}");
+    assert_eq!(p.model_alias("x"), "from-config");
+}
+
 /// `$(…)` drops NUL bytes as well as trailing newlines; the raw form keeps
 /// what was printed.
 #[test]

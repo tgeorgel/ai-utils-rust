@@ -10,6 +10,8 @@
 //! - `ai_usage_table`: the `jq` programs and their `|| echo` fallbacks.
 //! - `ai_is_auth_failure`: `strong` anywhere; `broad` only when `.result`
 //!   is empty (an agent quoting a third party's 401 is not an auth failure).
+//! - `usage_limit` (new, no bash counterpart): [`LIMIT`] on stderr, or on
+//!   `.result` only when `.is_error` is `true` in a capture that parses.
 //! - `ai_model_alias`: matched lowercased, echoed unchanged otherwise.
 //! - `ai_preamble_extra`: two fixed paragraphs, and the `ultracode` line
 //!   for a task file with a `## Workflow` line.
@@ -19,23 +21,31 @@
 //! `json_text`, which bash's callers always read as `$(ai_json_text …)`.
 
 use super::grep::{self, grep_ie};
-use super::jq::{self, Opts};
+use super::jq::{self, Emit, Error, Opts, Value};
+use super::limit::{self, UsageLimit};
 use super::programs::{field_or, field_or_empty, jq_file, or_na, subst, usage_check, usage_rows};
 use super::{Provider, RunRequest, cli};
+use chrono::{DateTime, FixedOffset};
 use regex::bytes::Regex;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 /// `ai_is_auth_failure`'s `strong` set, as written in `claude.sh`.
 pub const STRONG: &str = "API Error: 401|please run .?claude login|run .?claude auth login|login reached its time limit|claude setup-token|OAuth token( has)? expired|OAuth token revoked|ANTHROPIC_API_KEY";
 /// `ai_is_auth_failure`'s `broad` set, as written in `claude.sh`.
 pub const BROAD: &str = "HTTP 401|status.?401|Invalid authentication|authentication (failed|error|required)|Failed to authenticate|not authenticated|Unauthorized|credentials? (expired|invalid|missing)";
 
+/// The usage-limit wordings (unverified: no real capture shows one; see
+/// [`limit`]). Matched like `grep -qiE`, line by line.
+pub const LIMIT: &str = "usage limit reached|you(’|')ve hit your (session |weekly |usage )?limit|(5-hour|weekly|session) limit reached";
+
 static STRONG_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(STRONG));
 static BROAD_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(BROAD));
+static LIMIT_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(LIMIT));
 static WORKFLOW_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("(?-u)^## Workflow").expect("valid pattern"));
 
@@ -58,6 +68,17 @@ const RAW: Opts = Opts {
     raw: true,
     exit_status: false,
 };
+
+/// `.result` of each document whose `.is_error` is `true`, when it is a
+/// string.
+fn error_result(doc: &Value, out: &mut Emit<'_>) -> Result<(), Error> {
+    if matches!(jq::get(doc, "is_error")?, Some(Value::Bool(true)))
+        && let Some(Value::String(r)) = jq::get(doc, "result")?
+    {
+        out.string(r);
+    }
+    Ok(())
+}
 
 // ── the provider ───────────────────────────────────────────────────────────
 
@@ -152,6 +173,23 @@ impl Provider for Claude {
             return false;
         }
         grep::any_line(&bytes, &BROAD_RE)
+    }
+
+    fn usage_limit(
+        &self,
+        json: &Path,
+        err: &Path,
+        now: SystemTime,
+        local: &dyn Fn(i64) -> DateTime<FixedOffset>,
+    ) -> Option<UsageLimit> {
+        let text = limit::err_hit(err, &LIMIT_RE).or_else(|| {
+            let bytes = fs::read(json).ok().filter(|_| json.is_file())?;
+            let run = jq::run(&bytes, RAW, error_result);
+            (run.status == 0)
+                .then_some(run.stdout)
+                .and_then(|t| limit::text_hit(t, &LIMIT_RE))
+        })?;
+        Some(limit::limit_from(&text, now, local))
     }
 
     fn model_alias(&self, raw: &str) -> String {

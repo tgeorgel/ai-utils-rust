@@ -544,8 +544,10 @@ pub fn rust_side(hx: &Hx, inv: &Inv) -> Side {
         .unwrap()
         .fixed_offset();
     let now = move || fixed;
+    let utc = |e: i64| DateTime::from_timestamp(e, 0).unwrap().fixed_offset();
     let deps = HistoryDeps {
         now: &now,
+        local_time: &utc,
         stderr_tty: inv.tty,
         palette: &palette,
     };

@@ -9,6 +9,7 @@ use crate::agents::agents_dir;
 use crate::ctx::Ctx;
 use crate::oneshot;
 use crate::picker::providers_dir;
+use crate::providers::limit::resets_note;
 use crate::providers::load_provider;
 use crate::run::io_text;
 use crate::scheduled::{concat, cooldown_active, is_space};
@@ -484,7 +485,15 @@ pub fn run(
         let _ = writeln!(err, "asking {agent} (runner {runner})...");
     }
     let timeout = Duration::from_secs(TIMEOUT_MIN * 60);
-    let answer = match oneshot::call(provider.as_ref(), prompt, model, timeout) {
+    let now = || SystemTime::from((deps.now)());
+    let answer = match oneshot::call(
+        provider.as_ref(),
+        prompt,
+        model,
+        timeout,
+        &now,
+        deps.local_time,
+    ) {
         Ok(a) => a,
         Err(e) => {
             log(err, &format!("{runner}: {}", io_text(&e)));
@@ -493,6 +502,14 @@ pub fn run(
     };
     if answer.auth {
         log(err, &format!("auth failure on runner '{runner}'"));
+        return 1;
+    }
+    if let Some(l) = &answer.limit {
+        let note = resets_note(l, deps.local_time);
+        log(
+            err,
+            &format!("runner '{runner}' hit its usage limit ({note})"),
+        );
         return 1;
     }
     if answer.rc == 124 {

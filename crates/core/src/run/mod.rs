@@ -11,6 +11,7 @@ use crate::project::{
     Isolation, canonical_project, project_isolation, project_working_dir_with_home,
 };
 use crate::prompt::{report_body, report_footer, report_header, work_prompt};
+use crate::providers::limit::{UsageLimit, effective_reset, local_minute, pause_runner};
 use crate::providers::{Provider, RunRequest, load_provider};
 use crate::queue::{self, task_name};
 use crate::sweep::{claim_move, write_run_state};
@@ -24,7 +25,7 @@ use crate::worktree::{
     ClaimError, branch_base_record, task_base_branch, worktree_base_ref, worktree_claim,
     worktree_ensure, worktree_key, worktree_setup, worktree_slug,
 };
-use chrono::NaiveDateTime;
+use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use log::entry;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,8 @@ pub struct RunDeps<'a> {
     pub proposals: &'a dyn ProposalLauncher,
     /// Local time; read at every bash `date` call.
     pub now: &'a dyn Fn() -> NaiveDateTime,
+    /// The local time of an epoch: a usage limit's reset time.
+    pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
     /// The project lock wait; `None` is `project_lock_wait_min` minutes.
     pub project_lock_wait: Option<Duration>,
 }
@@ -81,6 +84,11 @@ pub enum RunOutcome {
 pub enum Deferral {
     ProjectBusy,
     AuthFailure,
+    /// The work call's or the grader's runner hit its usage limit; it is
+    /// paused until `reset` (the effective one), or for the cooldown.
+    UsageLimit {
+        reset: Option<SystemTime>,
+    },
     /// The agent call ended non-zero with no response text (124: timeout).
     Interrupted {
         status: i32,
@@ -212,21 +220,6 @@ pub(crate) fn realpath_m(p: &Path) -> PathBuf {
         (Some(dir), Some(name)) => realpath_m(dir).join(name),
         _ => p.to_path_buf(),
     }
-}
-
-/// `touch`: created when missing, its mtime set to now. An existing
-/// directory is touched too.
-pub(crate) fn touch(path: &Path) -> io::Result<()> {
-    let file = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(_) if path.is_dir() => std::fs::File::open(path)?,
-        Err(e) => return Err(e),
-    };
-    file.set_modified(SystemTime::now())
 }
 
 /// `mv src dest`: into `dest` when it is a directory.
@@ -676,6 +669,31 @@ impl Run<'_> {
         Ok(None)
     }
 
+    /// Pauses a runner through its cooldown marker: an auth failure
+    /// (`None`), or a usage limit read at `now`.
+    pub(super) fn pause(
+        &self,
+        marker: &Path,
+        limit: Option<(&UsageLimit, SystemTime)>,
+        err: &mut dyn Write,
+    ) -> Step<()> {
+        let cooldown = Duration::from_secs(self.ctx.cfg.auth_cooldown_min().saturating_mul(60));
+        let (limit, now) = match limit {
+            Some((l, now)) => (Some(l), now),
+            None => (None, SystemTime::now()),
+        };
+        pause_runner(marker, limit, now, cooldown).map_err(|e| abort_io(err, marker, &e))
+    }
+
+    /// When a paused runner resumes: the reset in local time, or the end of
+    /// the cooldown.
+    pub(super) fn paused_until(&self, reset: Option<SystemTime>) -> String {
+        match reset {
+            Some(r) => local_minute(r, self.deps.local_time),
+            None => "the cooldown ends".to_owned(),
+        }
+    }
+
     /// `isolation_refuse`: logged, moved to `review/`, no retry burned.
     fn isolation_refuse(
         &self,
@@ -769,7 +787,7 @@ impl Run<'_> {
                 err,
             )?;
             if let Some(marker) = self.ctx.tree.cooldown_path(&self.runner) {
-                touch(&marker).map_err(|e| abort_io(err, &marker, &e))?;
+                self.pause(&marker, None, err)?;
             }
             self.requeue(err)?;
             self.deps.notifier.critical(
@@ -780,6 +798,40 @@ impl Run<'_> {
                 ),
             );
             return Err(RunOutcome::Deferred(Deferral::AuthFailure));
+        }
+
+        let now = SystemTime::now();
+        if let Some(limit) = p.usage_limit(json, errf, now, self.deps.local_time) {
+            let reset = effective_reset(limit.reset, now);
+            let until = self.paused_until(reset);
+            let mut block =
+                b"Deferred: usage limit reached (no work performed, retry not counted).\n".to_vec();
+            block.extend(p.json_text_raw(json));
+            block.extend(
+                format!(
+                    "\n---\n\n**Deferred:** {} — requeued to inbox; runner paused until {until}.\n",
+                    self.now()
+                )
+                .into_bytes(),
+            );
+            self.append(&self.result_file, &block, err)?;
+            self.log(
+                "DEFERRED (usage limit — not counted as retry)",
+                Some(&self.result_file),
+                err,
+            )?;
+            if let Some(marker) = self.ctx.tree.cooldown_path(&self.runner) {
+                self.pause(&marker, Some((&limit, now)), err)?;
+            }
+            self.requeue(err)?;
+            self.deps.notifier.critical(
+                &format!("ai-task [{}]: Usage Limit", self.runner),
+                &format!(
+                    "{} deferred — {} is paused until {until}.",
+                    self.task_name, self.runner
+                ),
+            );
+            return Err(RunOutcome::Deferred(Deferral::UsageLimit { reset }));
         }
 
         if let Some(marker) = self.ctx.tree.cooldown_path(&self.runner) {

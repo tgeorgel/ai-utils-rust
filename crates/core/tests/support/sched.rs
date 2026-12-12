@@ -347,6 +347,7 @@ pub fn rust_side(fx: &Fixture, cfg: &str, inv: &Inv) -> (Side, JobsOutcome) {
     let deps = JobsDeps {
         notifier: &notifier,
         now: &fixed_now,
+        local_time: &super::utc_local,
         path: Some(path.as_os_str()),
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());

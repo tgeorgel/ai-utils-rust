@@ -400,6 +400,8 @@ pub struct HistoryDeps<'a> {
     /// The clock of the cache's `written:` line, and the one the auth
     /// cooldown is judged against (`find -mmin`).
     pub now: &'a dyn Fn() -> DateTime<FixedOffset>,
+    /// The local time of an epoch: a usage limit's reset time.
+    pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
     /// `[ -t 2 ]`: print the "writing the summary" line.
     pub stderr_tty: bool,
     pub palette: &'a Palette,

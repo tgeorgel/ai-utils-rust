@@ -17,22 +17,37 @@
 //! - **The provider's own stderr is the process stderr**, as in bash (the
 //!   CLI's goes to the err capture, by the provider's own redirection).
 //! - `ai_run` additionally gets the request's `env` as environment
-//!   variables (what bash had exported when it called `ai_run`).
+//!   variables (what bash had exported when it called `ai_run`). A config
+//!   key of the same name is left out of that call's config file: in bash,
+//!   `load_config` runs first and the later `export` wins.
+//! - **An optional seventh function**, `ai_usage_limit FILE` (not in
+//!   [`CONTRACT_FUNCTIONS`]): exit 0 means a usage limit, its stdout the
+//!   reset epoch or nothing. It is looked for once, at load; a file without
+//!   it never reports a limit. It is asked about the stdout capture, then
+//!   the stderr one.
 
+use super::limit::{UsageLimit, effective_reset};
 use super::{CONTRACT_FUNCTIONS, LoadError, Provider, RunRequest};
 use crate::config::Config;
+use chrono::{DateTime, FixedOffset};
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The optional function a shell provider may define.
+pub const LIMIT_FUNCTION: &str = "ai_usage_limit";
 
 #[derive(Debug, Clone)]
 pub struct ShellProvider {
     name: String,
     file: PathBuf,
     config: Vec<(String, String)>,
+    /// The file defines [`LIMIT_FUNCTION`].
+    has_limit: bool,
 }
 
 /// `$(...)`: NUL bytes dropped, trailing newlines removed.
@@ -77,23 +92,24 @@ impl ShellProvider {
     /// Sources `file` once and checks the six functions exist, like bash
     /// `load_provider`.
     pub fn load(name: String, file: PathBuf, cfg: &Config) -> Result<Self, LoadError> {
-        let p = ShellProvider {
+        let mut p = ShellProvider {
             name,
             file,
             config: cfg
                 .iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
+            has_limit: false,
         };
         let failed = || LoadError::SourceFailed {
             runner: p.name.clone(),
             file: p.file.clone(),
         };
         let check = format!(
-            r#"source "$1"; source "$2" >/dev/null || exit 3; for fn in {}; do declare -F "$fn" >/dev/null || {{ printf '%s' "$fn"; exit 4; }}; done"#,
+            r#"source "$1"; source "$2" >/dev/null || exit 3; for fn in {}; do declare -F "$fn" >/dev/null || {{ printf '%s' "$fn"; exit 4; }}; done; if declare -F {LIMIT_FUNCTION} >/dev/null; then printf L; fi"#,
             CONTRACT_FUNCTIONS.join(" ")
         );
-        let scratch = p.scratch().map_err(|_| failed())?;
+        let scratch = p.scratch(&[]).map_err(|_| failed())?;
         let out = p
             .command_raw(&scratch, &check, &[])
             .stdin(Stdio::null())
@@ -102,7 +118,10 @@ impl ShellProvider {
             .map_err(|_| failed())?;
         drop(scratch);
         match out.status.code() {
-            Some(0) => Ok(p),
+            Some(0) => {
+                p.has_limit = out.stdout == b"L";
+                Ok(p)
+            }
             Some(4) => {
                 let missing = String::from_utf8_lossy(&out.stdout);
                 let function = CONTRACT_FUNCTIONS
@@ -121,14 +140,16 @@ impl ShellProvider {
         }
     }
 
-    /// A fresh temp directory holding the config file.
-    fn scratch(&self) -> io::Result<Scratch> {
+    /// A fresh temp directory holding the config file, without the keys
+    /// named in `skip`.
+    fn scratch(&self, skip: &[(String, String)]) -> io::Result<Scratch> {
         let s = Scratch {
             dir: tempfile::tempdir()?,
         };
         let text: String = self
             .config
             .iter()
+            .filter(|(k, _)| !skip.iter().any(|(e, _)| e == k))
             .map(|(k, v)| format!("{k}={}\n", single_quoted(v)))
             .collect();
         write_private(&s.config(), text.as_bytes())?;
@@ -157,7 +178,7 @@ impl ShellProvider {
     }
 
     fn output(&self, function: &str, args: &[&OsStr]) -> Option<Output> {
-        let scratch = self.scratch().ok()?;
+        let scratch = self.scratch(&[]).ok()?;
         self.call(&scratch, function, args)
             .stderr(Stdio::inherit())
             .output()
@@ -171,7 +192,8 @@ impl Provider for ShellProvider {
     }
 
     fn run(&self, req: &RunRequest) -> io::Result<i32> {
-        let scratch = self.scratch()?;
+        // A request variable wins over a config key of the same name.
+        let scratch = self.scratch(&req.env)?;
         write_private(&scratch.prompt(), req.prompt.as_bytes())?;
         let timeout = req.timeout.as_secs().to_string();
         let workdir = req.workdir.as_deref().unwrap_or(Path::new(""));
@@ -223,13 +245,40 @@ impl Provider for ShellProvider {
     }
 
     fn is_auth_failure(&self, capture: &Path) -> bool {
-        let Ok(scratch) = self.scratch() else {
+        let Ok(scratch) = self.scratch(&[]) else {
             return false;
         };
         self.call(&scratch, "ai_is_auth_failure", &[capture.as_os_str()])
             .stdout(Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    /// `ai_usage_limit` on the stdout capture, then the stderr one; the
+    /// first exit 0 is the limit, its stdout (trailing newlines removed)
+    /// the reset epoch. Nothing, or not a number: no reset time.
+    fn usage_limit(
+        &self,
+        json: &Path,
+        err: &Path,
+        now: SystemTime,
+        _local: &dyn Fn(i64) -> DateTime<FixedOffset>,
+    ) -> Option<UsageLimit> {
+        if !self.has_limit {
+            return None;
+        }
+        let out = [json, err].into_iter().find_map(|f| {
+            self.output(LIMIT_FUNCTION, &[f.as_os_str()])
+                .filter(|o| o.status.success())
+        })?;
+        let reset = captured(&out)
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(|e| UNIX_EPOCH + Duration::from_secs(e));
+        Some(UsageLimit {
+            reset: effective_reset(reset, now),
+        })
     }
 
     fn model_alias(&self, raw: &str) -> String {

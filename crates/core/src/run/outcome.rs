@@ -4,11 +4,12 @@
 
 use super::{
     Deferral, Isolated, Review, Run, RunOutcome, Step, abort, abort_io, abort_status, io_text,
-    temp_file, touch,
+    temp_file,
 };
 use crate::eval::{EvalArgs, EvalCode, WorktreeInputs, evaluate};
 use crate::prompt::strategy_prompt;
 use crate::providers::RunRequest;
+use crate::providers::limit::{UsageLimit, effective_reset};
 use crate::suggest::generate;
 use crate::taskedit::set_awaiting_eval;
 use crate::taskfile::{retries_text_from_task, section_file, set_retries};
@@ -17,7 +18,7 @@ use crate::worktree::{
 };
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 impl Run<'_> {
     /// Grades the report and files the task. `project` is the task's raw
@@ -69,11 +70,15 @@ impl Run<'_> {
                 model_flag: None,
                 worktree: worktree.as_ref(),
                 env: &env,
+                now: &SystemTime::now,
+                local_time: self.deps.local_time,
             },
             err,
         );
         // `cat "$EVAL_OUTPUT"`: an output file ai-eval never wrote is empty.
         let report = ev.report.unwrap_or_default();
+        // After the grader's call: the clock its limit pauses from.
+        let now = SystemTime::now();
         let g = Graded {
             graded_by,
             report: &report,
@@ -81,7 +86,10 @@ impl Run<'_> {
 
         // bash's order: 3, 4, 5, 2 → 0, 1, then PASS.
         match ev.code {
-            EvalCode::Inconclusive => self.grader_auth(&g, &eval_runner, &eval_cooldown, err),
+            EvalCode::Inconclusive => match ev.limit {
+                Some(l) => self.grader_limit(&g, &eval_runner, &eval_cooldown, (&l, now), err),
+                None => self.grader_auth(&g, &eval_runner, &eval_cooldown, err),
+            },
             EvalCode::TestTimeout => self.test_timeout(&g, err),
             EvalCode::Unsatisfiable => self.unsatisfiable(&g, err),
             EvalCode::Fail => self.failed(&g, model, err),
@@ -106,7 +114,51 @@ impl Run<'_> {
             Some(&self.result_file),
             err,
         )?;
-        touch(cooldown).map_err(|e| abort_io(err, cooldown, &e))?;
+        self.pause(cooldown, None, err)?;
+        self.await_grading(err)?;
+        self.deps.notifier.critical(
+            &format!("ai-task [{eval_runner}]: Evaluator Auth Failure"),
+            &format!(
+                "{} ran fine but could not be graded (auth on '{eval_runner}'). Work kept; grading deferred.",
+                self.task_name
+            ),
+        );
+        Ok(RunOutcome::Deferred(Deferral::GraderAuth))
+    }
+
+    /// Exit 3 on a usage limit: `grader_auth`, the grader paused until its
+    /// reset instead of for the cooldown.
+    fn grader_limit(
+        &self,
+        g: &Graded,
+        eval_runner: &str,
+        cooldown: &Path,
+        limit: (&UsageLimit, SystemTime),
+        err: &mut dyn Write,
+    ) -> Step<RunOutcome> {
+        let reset = effective_reset(limit.0.reset, limit.1);
+        let until = self.paused_until(reset);
+        self.log_graded(
+            &format!("DEFERRED (evaluator usage limit on '{eval_runner}' — not counted as retry)"),
+            g.graded_by,
+            Some(&self.result_file),
+            err,
+        )?;
+        self.pause(cooldown, Some(limit), err)?;
+        self.await_grading(err)?;
+        self.deps.notifier.critical(
+            &format!("ai-task [{eval_runner}]: Evaluator Usage Limit"),
+            &format!(
+                "{} ran fine but could not be graded (usage limit on '{eval_runner}', paused until {until}). Work kept; grading deferred.",
+                self.task_name
+            ),
+        );
+        Ok(RunOutcome::Deferred(Deferral::UsageLimit { reset }))
+    }
+
+    /// The task stamped so the next claim grades this report instead of
+    /// running the task again, then requeued.
+    fn await_grading(&self, err: &mut dyn Write) -> Step<()> {
         let base = self
             .result_file
             .file_name()
@@ -122,15 +174,7 @@ impl Run<'_> {
             }
             Err(e) => return Err(abort_io(err, self.task_file, &e)),
         }
-        self.requeue(err)?;
-        self.deps.notifier.critical(
-            &format!("ai-task [{eval_runner}]: Evaluator Auth Failure"),
-            &format!(
-                "{} ran fine but could not be graded (auth on '{eval_runner}'). Work kept; grading deferred.",
-                self.task_name
-            ),
-        );
-        Ok(RunOutcome::Deferred(Deferral::GraderAuth))
+        self.requeue(err)
     }
 
     /// Exit 4: the report keeps the partial test output; requeued as is.

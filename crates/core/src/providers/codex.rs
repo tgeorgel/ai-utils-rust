@@ -17,23 +17,35 @@
 //!   event drops them all: `|| errors=""`); on anything else, the whole
 //!   file. Either way the text is bash's `$(…)` of it (NUL bytes dropped,
 //!   so `4<NUL>01` reads `401`), scanned line by line.
+//! - `usage_limit` (new, no bash counterpart): [`LIMIT`] in the `error` and
+//!   `turn.failed` messages of the stdout capture (line by line when the
+//!   stream does not parse in full, so a truncated stream keeps its errors;
+//!   never anything else of it), or anywhere in plain stderr.
 //! - `ai_model_alias`: echoed. `ai_preamble_extra`: empty.
 
 use super::grep::{self, grep_ie};
 use super::jq::{self, Emit, Error, Opts, Value};
+use super::limit::{self, UsageLimit};
 use super::programs::{jq_file, subst};
 use super::{Provider, RunRequest, cli};
+use chrono::{DateTime, FixedOffset};
 use regex::bytes::Regex;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 /// `ai_is_auth_failure`'s pattern, as written in `codex.sh`.
 pub const AUTH: &str = "(^|[^0-9])401([^0-9]|$)|unauthorized|invalid.?api.?key|incorrect.?api.?key|missing.?api.?key|authentication (failed|required|error)|failed to (authenticate|refresh.*token)|refresh_token_(reused|expired|invalidated)|token.*(expired|revoked)|not (logged|signed) in|please.*(log in|login|sign in)|codex login";
 
+/// The usage-limit wordings (unverified: no real capture shows one; see
+/// [`limit`]). Matched like `grep -qiE`, line by line.
+pub const LIMIT: &str = "usage limit|you(’|')ve hit your .*limit|rate limit reached";
+
 static AUTH_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(AUTH));
+static LIMIT_RE: LazyLock<Regex> = LazyLock::new(|| grep_ie(LIMIT));
 
 const TABLE_HEAD: &str = "## Token Usage\n\n| Model | Input | Output | Cache Read |\n|-------|-------|--------|------------|\n";
 const FALLBACK_ROW: &[u8] = b"| (not reported) | n/a | n/a | n/a |";
@@ -159,6 +171,25 @@ fn error_messages(doc: &Value, out: &mut Emit<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// The `error` and `turn.failed` messages of a capture, one per line: from
+/// the whole stream when it parses as events, else from each line that
+/// does on its own. Nothing else of the capture is ever read.
+fn limit_messages(bytes: &[u8]) -> Vec<u8> {
+    let messages = |b: &[u8]| {
+        let ok = jq::run(b, SLURP_CHECK, event_stream).status == 0;
+        let run = jq::run(b, SLURP_RAW, error_messages);
+        if ok && run.status == 0 {
+            run.stdout
+        } else {
+            Vec::new()
+        }
+    };
+    if jq::run(bytes, SLURP_CHECK, event_stream).status == 0 {
+        return messages(bytes);
+    }
+    bytes.split(|&c| c == b'\n').flat_map(messages).collect()
+}
+
 // ── the provider ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
@@ -261,6 +292,21 @@ impl Provider for Codex {
         // `printf '%s\n' "$errors" | grep -qiE …`
         errors.push(b'\n');
         grep::any_line(&errors, &AUTH_RE)
+    }
+
+    fn usage_limit(
+        &self,
+        json: &Path,
+        err: &Path,
+        now: SystemTime,
+        local: &dyn Fn(i64) -> DateTime<FixedOffset>,
+    ) -> Option<UsageLimit> {
+        let from_json = || {
+            let bytes = fs::read(json).ok().filter(|_| json.is_file())?;
+            limit::text_hit(limit_messages(&bytes), &LIMIT_RE)
+        };
+        let text = from_json().or_else(|| limit::err_hit(err, &LIMIT_RE))?;
+        Some(limit::limit_from(&text, now, local))
     }
 
     fn model_alias(&self, raw: &str) -> String {

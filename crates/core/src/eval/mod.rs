@@ -11,12 +11,14 @@ mod tests_cmd;
 
 use crate::ctx::Ctx;
 use crate::project::project_instructions;
+use crate::providers::limit::UsageLimit;
 use crate::providers::{RunRequest, load_provider};
 use crate::taskfile::{model_from_task_file, project_from_task_file};
 use crate::worktree::rewrite_workdir_paths;
+use chrono::{DateTime, FixedOffset};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tests_cmd::Tests;
 
 /// `ai-eval`'s usage text, as bash prints it.
@@ -48,7 +50,7 @@ pub struct WorktreeInputs {
 }
 
 /// The parsed `ai-eval` invocation.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct EvalArgs<'a> {
     pub task_file: &'a Path,
     pub result_file: &'a Path,
@@ -63,6 +65,11 @@ pub struct EvalArgs<'a> {
     /// passes on to the test commands and the grader's call (`ai-task`'s
     /// worktree triple). `ai_runner` is added to the grader's on top.
     pub env: &'a [(String, String)],
+    /// The wall clock a grader's usage limit is read against, after the
+    /// call.
+    pub now: &'a dyn Fn() -> SystemTime,
+    /// The local time of an epoch: a usage limit's reset time.
+    pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
 }
 
 /// `ai-eval`'s exit status. The numbers are the interface `ai-task` branches
@@ -102,11 +109,18 @@ pub struct Evaluation {
     /// Exactly what bash's `emit` writes (`printf '%s\n'`), final newline
     /// included; `None` when bash emits nothing.
     pub report: Option<String>,
+    /// The grader's usage limit (code `Inconclusive`, exit 3, as for an
+    /// auth failure): the caller pauses the grader with it.
+    pub limit: Option<UsageLimit>,
 }
 
 impl Evaluation {
     fn silent(code: EvalCode) -> Evaluation {
-        Evaluation { code, report: None }
+        Evaluation {
+            code,
+            report: None,
+            limit: None,
+        }
     }
 }
 
@@ -241,6 +255,7 @@ fn set(v: Option<&str>) -> Option<&str> {
 }
 
 const INCONCLUSIVE: &str = "## Evaluation Inconclusive\n\nThe evaluator produced no usable verdict (authentication failure or empty response). No retry burned.";
+const INCONCLUSIVE_LIMIT: &str = "## Evaluation Inconclusive\n\nThe evaluator produced no usable verdict (usage limit or empty response). No retry burned.";
 
 /// The grader call and verdict (bash l.296–447).
 fn grade(
@@ -329,12 +344,20 @@ fn grade(
     let text = provider.json_text(json.path());
 
     // Inconclusive is checked before anything is emitted, and never leaves a
-    // verdict line behind.
-    if provider.is_auth_failure(json.path())
-        || provider.is_auth_failure(errf.path())
-        || text.is_empty()
-    {
-        let mut report = INCONCLUSIVE.to_owned();
+    // verdict line behind. A usage limit is checked after auth: auth wins.
+    let auth = provider.is_auth_failure(json.path()) || provider.is_auth_failure(errf.path());
+    let limit = if auth {
+        None
+    } else {
+        provider.usage_limit(json.path(), errf.path(), (args.now)(), args.local_time)
+    };
+    if auth || limit.is_some() || text.is_empty() {
+        let head = if limit.is_some() {
+            INCONCLUSIVE_LIMIT
+        } else {
+            INCONCLUSIVE
+        };
+        let mut report = head.to_owned();
         if !text.is_empty() {
             // `printf '%s\n' "$EVAL_TEXT" | grep -v '^VERDICT:'`, inside `$(...)`.
             let kept: String = lines(&text)
@@ -349,6 +372,7 @@ fn grade(
         return Evaluation {
             code: EvalCode::Inconclusive,
             report: Some(report),
+            limit,
         };
     }
 
@@ -367,6 +391,7 @@ fn grade(
     Evaluation {
         code,
         report: Some(format!("{text}\n")),
+        limit: None,
     }
 }
 
