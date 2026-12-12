@@ -209,9 +209,10 @@ server otherwise (`#[command("name")]`, clap arguments, `u8` exit codes,
 | `dtask` / `dtask -w` | `ai status` / `ai status --watch` | yes |
 | `init` | `ai init` | yes (`ai-init`) |
 
-The shims are small scripts that translate the old flags exactly (or a
-`legacy:*` command per script holding the old clap definition, if Laravel
-Rust command names allow it; to check in the spike). Output text of the
+Each shim is one line, `exec ai legacy:<script> -- "$@"`. A `legacy:*`
+command per script takes the raw arguments after `--` and parses the old
+flags by hand: the framework reserves `-n`, `-q` and `-v`, so clap cannot
+own them (spike, Task 1). Output text of the
 read-only views (`dtask`, `ai-agent`) stays byte-identical where the bash
 tests compare it.
 
@@ -219,6 +220,10 @@ Configuration: the same `key=value` format, read from
 `~/.config/ai-utils/config` (first launch offers to import the bash tool's
 `config`). The tasks folder is `tasks_dir` there, `TASKS_DIR` still
 overrides. The Laravel `.env` holds only app settings (port, DB path).
+
+On start the binary creates `~/.config/ai-utils/`, runs pending
+migrations, and does not depend on its working directory: the desktop shell
+and the scheduler pass settings as environment variables (spike, Tasks 2 and 5).
 
 Database: one SQLite file in `~/.config/ai-utils/`, created on first run.
 Holds app settings, hosts, UI preferences and a rebuildable search index.
@@ -233,8 +238,10 @@ the tmux session did today. So a run is a **detached child process**
 - It writes the provider's event stream to `run/<task>.events.jsonl`
   (additive file) and keeps the separate stdout/stderr captures the bash tool
   writes.
-- It listens on `run/<task>.sock` for control messages (takeover, message,
-  stop).
+- It listens on `run/<run-id>.sock` for control messages (takeover, message,
+  stop). The run id is short and recorded in `run/<task>.state`, because a
+  Unix socket path is limited to 104 bytes on macOS. A second launch of a
+  live run is refused.
 - `task:sweep` stays the only claimer; the inbox and project locks are the
   bash tool's files, so a bash `ai-task` and the new binary never double-run.
 - Mixed runs with the bash tool (claim safety only): the bash picker skips an
@@ -298,7 +305,8 @@ trait Provider {
   result record so it is visible in `DONE.md`.
 - Shown with AI Elements components (`Conversation`, `Message`, `Reasoning`,
   `Tool`, `CodeBlock`, `PromptInput`), fed from the normalised events over
-  Reverb broadcasting. These components expect the Vercel AI SDK message
+  Reverb broadcasting. Reverb runs as a loopback-only child process
+  supervised by the app. These components expect the Vercel AI SDK message
   shape; we map our events to their props and do not adopt the AI SDK
   runtime.
 
@@ -376,7 +384,9 @@ Center: one thread per brief
   run's events, the task file (rendered, editable), evaluator verdict per
   attempt, proposal diff.
 - Each tab can switch between **Chat view** and **Terminal view**. Terminal
-  view is a real PTY in the worktree (xterm.js over a websocket), running
+  view is a real PTY in the worktree (xterm.js over the PTY bridge's own
+  loopback websocket listener, since Laravel Rust has no raw websocket
+  routes), running
   the user's login shell (`$SHELL -l`, not a hardcoded `bash`). Takeover
   can happen in either: in chat (resume the session message by message) or
   in terminal (the provider's own interactive CLI resumed on the same
@@ -468,6 +478,9 @@ and runs are addressed by `(host, task)`.
 4. **Bots tab.**
 5. **Worktree default and branch sidebar.**
 6. **Remote hosts.**
+
+The desktop shell's children (server, Reverb, PTY bridge) exit when the
+shell does, even on a signal (spike, Task 5).
 
 ## 7. Testing
 
