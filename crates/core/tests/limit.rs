@@ -9,7 +9,7 @@ use ai_core::picker::{grader_available, runner_available};
 use ai_core::providers::claude::Claude;
 use ai_core::providers::codex::Codex;
 use ai_core::providers::grok::Grok;
-use ai_core::providers::limit::{UsageLimit, parse_reset, pause_runner};
+use ai_core::providers::limit::{MAX_AHEAD, UsageLimit, call_limit, parse_reset, pause_runner};
 use ai_core::providers::stub::{Outcome, Stub};
 use ai_core::providers::{Provider, RunRequest, load_provider};
 use ai_core::scheduled::cooldown_active;
@@ -273,6 +273,13 @@ fn limit_of(p: &dyn Provider, json: &str, err: &str) -> Option<UsageLimit> {
     p.usage_limit(&j, &e, at(NOW), &plus_one)
 }
 
+/// The limit a site sees: [`call_limit`], gated on how the call ended.
+fn call_of(p: &dyn Provider, rc: i32, json: &str, err: &str) -> Option<Option<i64>> {
+    let c = Captures::new();
+    let (j, e) = c.pair(json, err);
+    call_limit(p, rc, &j, &e, at(NOW), &plus_one).map(|l| l.reset.map(epoch))
+}
+
 fn reset_of(p: &dyn Provider, json: &str, err: &str) -> Option<Option<i64>> {
     limit_of(p, json, err).map(|l| l.reset.map(epoch))
 }
@@ -307,10 +314,14 @@ fn claude_limit_tiering() {
         ("YOU'VE HIT YOUR USAGE LIMIT\n", None),
     ] {
         assert_eq!(reset_of(&p, "", err), Some(reset), "stderr {err:?}");
+        // Beside a completed result: a limit only if the call failed.
+        assert_eq!(call_of(&p, 0, ok, err), None, "stderr {err:?}, rc 0");
+        assert_eq!(call_of(&p, 1, ok, err), Some(reset), "stderr {err:?}, rc 1");
+        // No response text: a limit even with status 0.
         assert_eq!(
-            reset_of(&p, ok, err),
+            call_of(&p, 0, "", err),
             Some(reset),
-            "stderr {err:?} beside a result"
+            "stderr {err:?}, empty"
         );
     }
     // From `.result`, only when `.is_error` is true.
@@ -354,6 +365,19 @@ fn grok_limit_tiering() {
         assert_eq!(reset_of(&p, "", err), Some(None), "stderr {err:?}");
     }
     assert!(limit_of(&p, "", "status 4290\n").is_none());
+    // A completed answer beside a recovered limit on stderr: kept.
+    let done = r#"{"text":"All done."}"#;
+    for err in [
+        "HTTP 429 Too Many Requests\n",
+        "Error: rate limited by upstream\n",
+    ] {
+        assert_eq!(call_of(&p, 0, done, err), None, "stderr {err:?}, rc 0");
+        assert_eq!(
+            call_of(&p, 1, done, err),
+            Some(None),
+            "stderr {err:?}, rc 1"
+        );
+    }
     // From the JSON only when `.text` is empty.
     let empty = r#"{"text":"","error":"usage limit reached, try again in 2 hours"}"#;
     assert_eq!(reset_of(&p, empty, ""), Some(Some(NOW + 7_200)));
@@ -401,6 +425,15 @@ fn codex_limit_tiering() {
     assert_eq!(reset_of(&p, &curly, ""), Some(None));
     // Plain stderr.
     assert_eq!(reset_of(&p, "", "ERROR: usage limit reached\n"), Some(None));
+    // …beside an agent message of a call that completed: kept.
+    let answered = events(&[
+        started,
+        r#"{"type":"item.completed","item":{"type":"agent_message","text":"Done."}}"#,
+        r#"{"type":"turn.completed","usage":{}}"#,
+    ]);
+    let warn = "ERROR: usage limit reached\n";
+    assert_eq!(call_of(&p, 0, &answered, warn), None);
+    assert_eq!(call_of(&p, 1, &answered, warn), Some(None));
     // A truncated stream: its complete error lines still count…
     let truncated = format!(
         "{}{}",
@@ -470,6 +503,15 @@ fn shell_provider_limit() {
     assert_eq!(
         p.usage_limit(&j, &e, at(NOW), &plus_one),
         Some(UsageLimit { reset: None })
+    );
+    // An epoch too large for a time (u64::MAX): far ahead, so clamped to
+    // MAX_AHEAD; never a panic.
+    fs::write(&e, "STUB-LIMIT 18446744073709551615\n").unwrap();
+    assert_eq!(
+        p.usage_limit(&j, &e, at(NOW), &plus_one),
+        Some(UsageLimit {
+            reset: Some(at(NOW + MAX_AHEAD.as_secs() as i64))
+        })
     );
     // The JSON capture is asked too.
     fs::write(&e, "").unwrap();
@@ -552,6 +594,14 @@ fn stub_outcome_limit() {
     assert_eq!(
         stub.usage_limit(&req.json_out, &req.err_out, at(NOW), &plus_one),
         Some(UsageLimit { reset: None })
+    );
+    // The largest epoch the line can hold: clamped, never a panic.
+    fs::write(&req.err_out, "STUB-LIMIT 18446744073709551615\n").unwrap();
+    assert_eq!(
+        stub.usage_limit(&req.json_out, &req.err_out, at(NOW), &plus_one),
+        Some(UsageLimit {
+            reset: Some(at(NOW + MAX_AHEAD.as_secs() as i64))
+        })
     );
 }
 

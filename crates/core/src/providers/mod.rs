@@ -77,8 +77,10 @@ pub trait Provider: Send + Sync {
     /// A usage limit the CLI reported in `json` (stdout) or `err` (stderr),
     /// read from a CLI-level error only, never from agent prose in a
     /// completed result. The reset is [`limit::parse_reset`]'s, against
-    /// `now` and `local`. Call sites check it after `is_auth_failure`, so
-    /// an auth hit wins. The default (a provider that cannot tell): `None`.
+    /// `now` and `local`. Call sites ask through [`limit::call_limit`],
+    /// which asks only for a call that did not complete, after
+    /// `is_auth_failure` (an auth hit wins). The default (a provider that
+    /// cannot tell): `None`.
     fn usage_limit(
         &self,
         json: &Path,

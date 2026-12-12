@@ -11,7 +11,9 @@ use crate::project::{
     Isolation, canonical_project, project_isolation, project_working_dir_with_home,
 };
 use crate::prompt::{report_body, report_footer, report_header, work_prompt};
-use crate::providers::limit::{UsageLimit, effective_reset, local_minute, pause_runner};
+use crate::providers::limit::{
+    UsageLimit, call_limit, effective_reset, local_minute, pause_runner,
+};
 use crate::providers::{Provider, RunRequest, load_provider};
 use crate::queue::{self, task_name};
 use crate::sweep::{claim_move, write_run_state};
@@ -806,7 +808,7 @@ impl Run<'_> {
         }
 
         let now = SystemTime::now();
-        if let Some(limit) = p.usage_limit(json, errf, now, self.deps.local_time) {
+        if let Some(limit) = call_limit(p, status, json, errf, now, self.deps.local_time) {
             let reset = effective_reset(limit.reset, now);
             let until = self.paused_until(reset);
             let mut block =

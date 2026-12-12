@@ -18,7 +18,9 @@ use super::text::{is_space, records};
 use crate::ctx::Ctx;
 use crate::notify::Notifier;
 use crate::picker::providers_dir;
-use crate::providers::limit::{UsageLimit, effective_reset, local_minute, pause_runner};
+use crate::providers::limit::{
+    UsageLimit, call_limit, effective_reset, local_minute, pause_runner,
+};
 use crate::providers::{Provider, RunRequest, load_provider};
 use crate::queue::{task_name, task_stem};
 use crate::run::{io_text, mv, realpath_m};
@@ -346,8 +348,6 @@ impl Decompose<'_> {
             .map_err(|e| abort_io(err, &self.raw_file, &e))
     }
 
-    /// `restore_brief`: back to `briefs/<name>.md`, a no-op when the brief
-    /// is gone or already there.
     /// Pauses the decomposing runner through its cooldown marker: an auth
     /// failure (`None`), or a usage limit, both at `now`.
     fn pause(&self, limit: Option<&UsageLimit>, now: SystemTime, err: &mut dyn Write) -> Step<()> {
@@ -358,6 +358,8 @@ impl Decompose<'_> {
         pause_runner(&marker, limit, now, cooldown).map_err(|e| abort_io(err, &marker, &e))
     }
 
+    /// `restore_brief`: back to `briefs/<name>.md`, a no-op when the brief
+    /// is gone or already there.
     fn restore_brief(&self, err: &mut dyn Write) -> Step<()> {
         let briefs = self.ctx.tree.briefs();
         std::fs::create_dir_all(&briefs).map_err(|e| abort_io(err, &briefs, &e))?;
@@ -465,7 +467,7 @@ impl Decompose<'_> {
 
         // Usage limit: the same, the runner paused until its reset.
         let now = (self.deps.now)().0;
-        if let Some(limit) = p.usage_limit(&json, &errf, now, self.deps.local_time) {
+        if let Some(limit) = call_limit(p, status, &json, &errf, now, self.deps.local_time) {
             let reset = effective_reset(limit.reset, now);
             let until = reset.map_or_else(
                 || "the cooldown ends".to_owned(),
@@ -571,7 +573,9 @@ impl Decompose<'_> {
                 repair_auth = 1;
             } else {
                 let now = (self.deps.now)().0;
-                if let Some(limit) = p.usage_limit(&json, &errf, now, self.deps.local_time) {
+                if let Some(limit) =
+                    call_limit(p, repair_status, &json, &errf, now, self.deps.local_time)
+                {
                     self.pause(Some(&limit), now, err)?;
                     repair_limit = true;
                 }

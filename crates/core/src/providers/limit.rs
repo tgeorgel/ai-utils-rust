@@ -18,7 +18,13 @@
 //! The patterns that detect a limit are one table per provider, in each
 //! provider's file. They come from vendor error pages, not from a real
 //! capture. A missed limit reads as today's ordinary failure.
+//!
+//! Every call site asks through [`call_limit`], which reports a limit only
+//! for a call that did not complete (non-zero status, or no response text):
+//! a CLI that logs a recovered rate limit and then answers has done the
+//! work, and its answer is kept.
 
+use super::Provider;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use regex::Regex;
 use std::fs::{File, OpenOptions};
@@ -59,12 +65,41 @@ fn at_epoch(e: i64) -> SystemTime {
 /// The reset a pause uses: whole seconds, clamped to `now + MAX_AHEAD`;
 /// `None` when there is none or it is not after `now`.
 pub fn effective_reset(reset: Option<SystemTime>, now: SystemTime) -> Option<SystemTime> {
-    let r = epoch_of(reset?);
-    let now_s = epoch_of(now);
-    if r <= now_s {
+    effective_epoch(epoch_of(reset?), epoch_of(now)).map(at_epoch)
+}
+
+fn effective_epoch(r: i64, now: i64) -> Option<i64> {
+    (r > now).then(|| r.min(now.saturating_add(MAX_AHEAD.as_secs() as i64)))
+}
+
+/// The effective reset of an epoch a provider printed (the stub's
+/// `STUB-LIMIT` line, a shell provider's `ai_usage_limit`): decimal
+/// seconds, anything else is no reset. A number too large for a time
+/// (up to `u64::MAX`) is a reset far ahead, so it gets the
+/// [`MAX_AHEAD`] clamp like any other; it never panics.
+pub(crate) fn printed_reset(text: &str, now: SystemTime) -> Option<SystemTime> {
+    let e = text.trim().parse::<u64>().ok()?;
+    let e = i64::try_from(e).unwrap_or(i64::MAX);
+    effective_epoch(e, epoch_of(now)).map(at_epoch)
+}
+
+/// The usage limit of a finished call, the one rule every site uses: only
+/// a call that did not complete (`status` non-zero, or an empty
+/// `json_text`) can be at its limit; then the provider's own detection
+/// ([`Provider::usage_limit`]) decides. Auth is checked before this, by the
+/// caller.
+pub fn call_limit(
+    p: &(impl Provider + ?Sized),
+    status: i32,
+    json: &Path,
+    err: &Path,
+    now: SystemTime,
+    local: LocalTime,
+) -> Option<UsageLimit> {
+    if status == 0 && !p.json_text(json).is_empty() {
         return None;
     }
-    Some(at_epoch(r.min(now_s + MAX_AHEAD.as_secs() as i64)))
+    p.usage_limit(json, err, now, local)
 }
 
 /// The marker's content line for a limit with `reset` (already effective).

@@ -11,7 +11,7 @@ mod tests_cmd;
 
 use crate::ctx::Ctx;
 use crate::project::project_instructions;
-use crate::providers::limit::UsageLimit;
+use crate::providers::limit::{UsageLimit, call_limit};
 use crate::providers::{RunRequest, load_provider};
 use crate::taskfile::{model_from_task_file, project_from_task_file};
 use crate::worktree::rewrite_workdir_paths;
@@ -349,7 +349,14 @@ fn grade(
     let limit = if auth {
         None
     } else {
-        provider.usage_limit(json.path(), errf.path(), (args.now)(), args.local_time)
+        call_limit(
+            provider.as_ref(),
+            status,
+            json.path(),
+            errf.path(),
+            (args.now)(),
+            args.local_time,
+        )
     };
     if auth || limit.is_some() || text.is_empty() {
         let head = if limit.is_some() {

@@ -4,7 +4,7 @@
 //! and no cooldown marker written whatever the outcome (a usage limit
 //! included). Each caller applies its own check order to the result.
 
-use crate::providers::limit::UsageLimit;
+use crate::providers::limit::{UsageLimit, call_limit};
 use crate::providers::{Provider, RunRequest};
 use chrono::{DateTime, FixedOffset};
 use std::io;
@@ -54,7 +54,7 @@ pub fn call(
     let limit = if auth {
         None
     } else {
-        provider.usage_limit(json.path(), errf.path(), now(), local)
+        call_limit(provider, rc, json.path(), errf.path(), now(), local)
     };
     let raw = provider.json_text_raw(json.path());
     Ok(Oneshot {

@@ -451,3 +451,30 @@ fn brief_repair_limit_pauses() {
     assert_eq!(g.decompose_once(), LaunchOutcome::CooldownSkip);
     assert_eq!(g.fx.calls().len(), 2);
 }
+
+/// A call that completed is never a limit, whatever its stderr says: the
+/// work call and the grader both log a recovered limit (`limit=` line,
+/// and a retry warning) yet answer with status 0. The task is graded
+/// normally, PASS, and no marker is written.
+#[test]
+fn completed_call_with_limit_stderr_is_kept() {
+    let reset = epoch(fake_now().0) + 3 * 3_600;
+    let work = format!("limit={reset}\n## Summary\ndone\n");
+    let pass = format!("limit={reset}\n- [PASS] it works: yes\n\nVERDICT: PASS\n");
+    let warn = Some("rate limited, retrying (HTTP 429)");
+    let g = G0::new("", &[(0, warn, work.as_str()), (0, warn, pass.as_str())]);
+    g.task("a", "", 1_000);
+    assert_eq!(g.drive(), SweepOutcome::EmptyInbox);
+    assert_eq!(g.events(), [("a".into(), completed())]);
+    assert!(!g.path(".auth-cooldown-alpha").exists());
+    assert_eq!(g.fx.calls().len(), 2, "the work call and the grader");
+    let r = report(&g, "a");
+    assert!(r.contains("## Summary\ndone"), "{r}");
+    assert!(!r.contains("usage limit"), "{r}");
+    // Graded PASS: archived, and logged with no deferral.
+    let names: Vec<String> = g.archived().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(names, ["a"]);
+    let done = g.read("DONE.md");
+    assert!(!done.contains("DEFERRED"), "{done}");
+    g.no_state_files();
+}

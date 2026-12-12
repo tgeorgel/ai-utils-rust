@@ -24,7 +24,7 @@ use crate::job::{
 };
 use crate::notify::Notifier;
 use crate::picker::providers_dir;
-use crate::providers::limit::{effective_reset, local_minute, pause_runner};
+use crate::providers::limit::{call_limit, effective_reset, local_minute, pause_runner};
 use crate::providers::{RunRequest, load_provider};
 use crate::run::io_text;
 use crate::taskfile::field;
@@ -400,7 +400,14 @@ pub(super) fn agent_call(
         );
         return Answer::Done(DispatchStatus::Ok);
     }
-    if let Some(limit) = provider.usage_limit(json.path(), errf.path(), now, deps.local_time) {
+    if let Some(limit) = call_limit(
+        provider.as_ref(),
+        rc,
+        json.path(),
+        errf.path(),
+        now,
+        deps.local_time,
+    ) {
         if let Some(marker) = ctx.tree.cooldown_path(runner)
             && let Err(e) = pause_runner(&marker, Some(&limit), now, cooldown)
         {

@@ -1,14 +1,14 @@
 //! An in-process provider for tests: replays a script of outcomes and
 //! records every request. Not loadable by name.
 
-use super::limit::{UsageLimit, effective_reset};
+use super::limit::{UsageLimit, printed_reset};
 use super::{Provider, RunRequest};
 use chrono::{DateTime, FixedOffset};
 use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// One scripted `run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,13 +110,8 @@ impl Provider for Stub {
     ) -> Option<UsageLimit> {
         let text = format!("{}\n{}", read(json), read(err));
         let line = text.lines().find_map(|l| l.strip_prefix(LIMIT_TAG))?;
-        let reset = line
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .map(|e| UNIX_EPOCH + Duration::from_secs(e));
         Some(UsageLimit {
-            reset: effective_reset(reset, now),
+            reset: printed_reset(line, now),
         })
     }
 

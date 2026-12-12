@@ -26,7 +26,7 @@
 //!   it never reports a limit. It is asked about the stdout capture, then
 //!   the stderr one.
 
-use super::limit::{UsageLimit, effective_reset};
+use super::limit::{UsageLimit, printed_reset};
 use super::{CONTRACT_FUNCTIONS, LoadError, Provider, RunRequest};
 use crate::config::Config;
 use chrono::{DateTime, FixedOffset};
@@ -36,7 +36,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// The optional function a shell provider may define.
 pub const LIMIT_FUNCTION: &str = "ai_usage_limit";
@@ -271,13 +271,8 @@ impl Provider for ShellProvider {
             self.output(LIMIT_FUNCTION, &[f.as_os_str()])
                 .filter(|o| o.status.success())
         })?;
-        let reset = captured(&out)
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .map(|e| UNIX_EPOCH + Duration::from_secs(e));
         Some(UsageLimit {
-            reset: effective_reset(reset, now),
+            reset: printed_reset(&captured(&out), now),
         })
     }
 
