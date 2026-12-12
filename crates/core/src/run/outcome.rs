@@ -153,7 +153,7 @@ impl Run<'_> {
                 self.task_name
             ),
         );
-        Ok(RunOutcome::Deferred(Deferral::UsageLimit { reset }))
+        Ok(RunOutcome::Deferred(Deferral::GraderUsageLimit { reset }))
     }
 
     /// The task stamped so the next claim grades this report instead of

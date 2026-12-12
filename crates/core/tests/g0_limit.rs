@@ -145,7 +145,7 @@ fn grader_limit_defers_verdict() {
         g.events(),
         [(
             "t".into(),
-            RunOutcome::Deferred(Deferral::UsageLimit {
+            RunOutcome::Deferred(Deferral::GraderUsageLimit {
                 reset: Some(at(reset))
             })
         )]
@@ -406,4 +406,48 @@ fn filetime_past(p: &Path) {
         .open(p)
         .and_then(|f| f.set_modified(t))
         .unwrap();
+}
+
+/// The criteria repair call at its limit: the batch is rejected as on a
+/// repair auth failure, the brief restored, and the decomposing runner
+/// paused until the reset (content line, shifted mtime).
+#[test]
+fn brief_repair_limit_pauses() {
+    use ai_core::brief::decompose::{BriefFailure, DecomposeOutcome};
+    use ai_core::brief::launch::LaunchOutcome;
+    use support::briefrun::{BAD, draft};
+    let reset = epoch(fake_now().0) + 3 * 3_600;
+    let g = G0::new("", &[]);
+    g.fx.respond(1, 0, None, &draft(BAD));
+    g.fx.respond(2, 1, None, &limit_text(Some(reset)));
+    let brief = "## Project\ndemo\n\n## Goal\nShip it.\n";
+    g.brief("feature", brief, 1_000);
+    assert!(matches!(g.decompose_once(), LaunchOutcome::Started(_)));
+    assert_eq!(
+        g.decompositions(),
+        [DecomposeOutcome::Failed(BriefFailure::CriteriaRejected)]
+    );
+    assert_eq!(g.fx.calls().len(), 2);
+    assert_eq!(g.read("briefs/feature.md"), brief);
+    let marker = g.path(".auth-cooldown-alpha");
+    assert_eq!(
+        g.read(".auth-cooldown-alpha"),
+        format!("usage-limit {reset}\n")
+    );
+    assert_eq!(mtime(&marker), reset - COOLDOWN_MIN as i64 * 60);
+    let out = g.brief_outputs.borrow()[0].0.clone();
+    let raw = out
+        .rsplit_once("Debug: ")
+        .map(|(_, r)| r.trim_end().to_owned())
+        .unwrap_or_else(|| panic!("{out}"));
+    let raw = fs::read_to_string(&raw).unwrap();
+    assert!(
+        raw.contains(
+            "## Criteria repair validation\nCriteria repair failed (exit 1, usage limit).\n"
+        ),
+        "{raw}"
+    );
+    advance_to(HOUR);
+    assert_eq!(g.decompose_once(), LaunchOutcome::CooldownSkip);
+    assert_eq!(g.fx.calls().len(), 2);
 }

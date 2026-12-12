@@ -73,6 +73,7 @@ fn exit_codes() {
         RunOutcome::Deferred(Deferral::GraderAuth),
         RunOutcome::Deferred(Deferral::TestTimeout),
         RunOutcome::Deferred(Deferral::UsageLimit { reset: None }),
+        RunOutcome::Deferred(Deferral::GraderUsageLimit { reset: None }),
     ];
     for o in zero {
         assert_eq!(exit_code(&o), 0, "{o:?}");

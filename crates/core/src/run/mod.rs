@@ -84,8 +84,8 @@ pub enum RunOutcome {
 pub enum Deferral {
     ProjectBusy,
     AuthFailure,
-    /// The work call's or the grader's runner hit its usage limit; it is
-    /// paused until `reset` (the effective one), or for the cooldown.
+    /// The work call's runner hit its usage limit; it is paused until
+    /// `reset` (the effective one), or for the cooldown.
     UsageLimit {
         reset: Option<SystemTime>,
     },
@@ -94,6 +94,11 @@ pub enum Deferral {
         status: i32,
     },
     GraderAuth,
+    /// The grader hit its usage limit (the work is kept, grading deferred);
+    /// it is paused until `reset`, as [`Deferral::UsageLimit`].
+    GraderUsageLimit {
+        reset: Option<SystemTime>,
+    },
     TestTimeout,
     /// The brief's shared worktree holds another task's uncommitted work;
     /// `owner` is that task's slug, empty when unknown.
