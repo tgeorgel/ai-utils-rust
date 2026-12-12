@@ -1,6 +1,6 @@
 # Phase 0 spike — findings
 
-Throwaway. Nothing here is reused; delete `spike/` when phase 1c starts.
+Throwaway. The spike code was deleted at phase 1c-1 and lives in git history before the commit "chore: retire the phase-0 spike". Nothing here is reused.
 
 Versions: `laravel` CLI 0.5.1 scaffolds **`laravel-rust` 0.2.0** (the plan assumed
 0.1), which requires rustc ≥ 1.99. macOS = Darwin 25 (arm64). Linux = Docker

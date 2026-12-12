@@ -4,7 +4,7 @@
 
 **Goal:** Answer, with evidence, the questions that decide whether the spec's architecture holds on Laravel Rust 0.1 and Tauri, on macOS and Linux.
 
-**Architecture:** A throwaway Laravel Rust app in `spike/` (never imported by later phases), wrapped by a throwaway Tauri shell in `spike/desktop/`. Each task answers one question and records the answer in `spike/FINDINGS.md`.
+**Architecture:** A throwaway Laravel Rust app in `spike/` (never imported by later phases), wrapped by a throwaway Tauri shell in `spike/desktop/`. Each task answers one question and records the answer in `docs/superpowers/spike-findings.md`.
 
 **Tech Stack:** Rust ≥ 1.99, `laravel-rust` 0.1 (`laravel` CLI from `curl -fsSL https://laravel.com/install.sh | sh`), Inertia + React + shadcn/ui + AI Elements, Tauri 2, SQLite.
 
@@ -29,7 +29,7 @@
 
 ### Task 1: Console command semantics
 
-**Files:** Create `spike/` (via `laravel new spike --rust`), `spike/src/console/probe.rs`, `spike/FINDINGS.md`
+**Files:** Create `spike/` (via `laravel new spike --rust`), `spike/src/console/probe.rs`, `docs/superpowers/spike-findings.md`
 
 - [ ] **Step 1:** Create the app with SQLite: `laravel new spike --rust`, switch Cargo feature `database-postgres` → `database-sqlite`, `DB_CONNECTION=sqlite`, `DATABASE_URL=sqlite://$HOME/.config/ai-utils-spike/app.sqlite?mode=rwc`.
 - [ ] **Step 2:** Add `#[command("probe:exit")] async fn probe_exit(code: u8, #[arg(long)] out: Option<String>, console: &mut Console) -> u8` that prints `out` with `console.line` (stdout), an `info` (stderr), and returns `code`.
@@ -39,11 +39,11 @@
 - [ ] **Step 4:** Check whether a command name may contain a dash (`#[command("ai-task")]`) or only `group:name`. Record which shim strategy (spec §5.1) works.
 - [ ] **Step 5:** Measure cold start: `hyperfine './target/release/spike probe:exit 0'` (macOS and Linux). Record mean.
 - [ ] **Step 6:** Delete `~/.config/ai-utils-spike/` and run the command again: record whether it boots without a DB file, and whether `migrate --force` must run first.
-- [ ] **Step 7:** Record answers in `spike/FINDINGS.md` under "Console". Commit: `git commit -m "spike: console command semantics"`.
+- [ ] **Step 7:** Record answers in `docs/superpowers/spike-findings.md` under "Console". Commit: `git commit -m "spike: console command semantics"`.
 
 ### Task 2: Running outside the app directory
 
-**Files:** `spike/FINDINGS.md`
+**Files:** `docs/superpowers/spike-findings.md`
 
 - [ ] **Step 1:** `cd /tmp && /path/to/spike probe:exit 0` and `cd /tmp && /path/to/spike` (server): record which fail and how.
 - [ ] **Step 2:** Retry with `APP_BASE_PATH=/path/to/spike`. Record the minimum set of files (`public/`, `resources/views/`, `storage/`, `.env`) needed beside the binary.
@@ -89,6 +89,6 @@
 
 ### Task 7: Verdict
 
-- [ ] **Step 1:** Write `spike/FINDINGS.md` "Verdict": for each of spec §5.1 (commands, shims, exit codes, no-DB boot, start time), §5.2 (detached runs), §5.3 (live events), §5.5 (AI Elements, PTY), §6 (Tauri bundling): **holds** / **adjust: …**.
+- [ ] **Step 1:** Write `docs/superpowers/spike-findings.md` "Verdict": for each of spec §5.1 (commands, shims, exit codes, no-DB boot, start time), §5.2 (detached runs), §5.3 (live events), §5.5 (AI Elements, PTY), §6 (Tauri bundling): **holds** / **adjust: …**.
 - [ ] **Step 2:** If anything is "adjust", propose the spec edit in the same file; the human approves before phase 1c's plan is written.
 - [ ] **Step 3:** Commit: `git commit -m "spike: verdict"`.
