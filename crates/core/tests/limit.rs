@@ -328,6 +328,13 @@ fn claude_limit_tiering() {
     let error =
         r#"{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1796560000"}"#;
     assert_eq!(reset_of(&p, error, ""), Some(Some(1_796_560_000)));
+    // The envelope is the CLI's own error: not completed, at any status.
+    assert_eq!(call_of(&p, 0, error, ""), Some(Some(1_796_560_000)));
+    assert_eq!(call_of(&p, 1, error, ""), Some(Some(1_796_560_000)));
+    // An `is_error: false` result quoting the limit, at rc 0: completed.
+    let quoted =
+        r#"{"type":"result","is_error":false,"result":"Claude AI usage limit reached|1796560000"}"#;
+    assert_eq!(call_of(&p, 0, quoted, ""), None);
     // The same text in a completed result: no.
     for json in [
         r#"{"type":"result","is_error":false,"result":"Claude AI usage limit reached|1796560000"}"#,

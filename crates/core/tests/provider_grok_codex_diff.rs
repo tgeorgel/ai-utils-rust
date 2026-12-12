@@ -750,9 +750,11 @@ fn cases(root: &Path) -> Vec<Case> {
         with("signal KILL", &|c| {
             c.env.push(("FAKE_SIGNAL", "KILL".into()))
         }),
+        // 3 s against 30: the fake records its argv and stdin long
+        // before `timeout` stops it, even under load.
         with("timeout", &|c| {
-            c.timeout = 1;
-            c.env.push(("FAKE_SLEEP", "5".into()));
+            c.timeout = 3;
+            c.env.push(("FAKE_SLEEP", "30".into()));
         }),
         with("no CLI on the path", &|c| c.path = OnPath::NoCli),
         with("no timeout on the path", &|c| {

@@ -406,22 +406,27 @@ fn codex_invocation_quoting_streams_status() {
 }
 
 /// The 124 of `test_invocation_quoting…`, with GNU `timeout` (the trait
-/// takes whole seconds: 1 s against a 3 s sleep, where Python used 0.1 s
-/// against 2 s). Pinned on Linux by `codex_run_matches_bash` too.
+/// takes whole seconds: 3 s against a 30 s sleep, where Python used 0.1 s
+/// against 2 s, so the fake has recorded its stdin long before it is
+/// stopped, even under load). Pinned on Linux by `codex_run_matches_bash`
+/// too. Skipped only on a Mac without coreutils; on Linux a missing GNU
+/// `timeout` is a failure.
 #[test]
 fn codex_timeout_is_124() {
     let rest = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
     let found = rest
         .split(':')
         .any(|d| Path::new(d).join("timeout").is_file());
+    #[cfg(target_os = "linux")]
+    assert!(found, "no GNU timeout on {rest}");
     if !found {
         eprintln!("skipped: no GNU timeout on {rest}");
         return;
     }
     let fx = Fake::new("codex");
     let p = Codex::new(Some(fx.cli_path(rest)));
-    let mut req = fx.request("prompt", "", &[("FAKE_SLEEP", "3")]);
-    req.timeout = Duration::from_secs(1);
+    let mut req = fx.request("prompt", "", &[("FAKE_SLEEP", "30")]);
+    req.timeout = Duration::from_secs(3);
     assert_eq!(p.run(&req).unwrap(), 124);
     assert_eq!(fx.record().stdin, Some(b"prompt\n".to_vec()));
 }

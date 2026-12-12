@@ -20,7 +20,7 @@
 //! capture. A missed limit reads as today's ordinary failure.
 //!
 //! Every call site asks through [`call_limit`], which reports a limit only
-//! for a call that did not complete (non-zero status, or no response text):
+//! for a call that did not complete ([`super::Provider::completed`]):
 //! a CLI that logs a recovered rate limit and then answers has done the
 //! work, and its answer is kept.
 
@@ -84,10 +84,11 @@ pub(crate) fn printed_reset(text: &str, now: SystemTime) -> Option<SystemTime> {
 }
 
 /// The usage limit of a finished call, the one rule every site uses: only
-/// a call that did not complete (`status` non-zero, or an empty
-/// `json_text`) can be at its limit; then the provider's own detection
-/// ([`Provider::usage_limit`]) decides. Auth is checked before this, by the
-/// caller.
+/// a call that did not complete ([`Provider::completed`]: by default a
+/// non-zero `status` or an empty `json_text`; for claude also an
+/// `is_error: true` envelope) can be at its limit; then the provider's own
+/// detection ([`Provider::usage_limit`]) decides. Auth is checked before
+/// this, by the caller.
 pub fn call_limit(
     p: &(impl Provider + ?Sized),
     status: i32,
@@ -96,7 +97,7 @@ pub fn call_limit(
     now: SystemTime,
     local: LocalTime,
 ) -> Option<UsageLimit> {
-    if status == 0 && !p.json_text(json).is_empty() {
+    if p.completed(status, json) {
         return None;
     }
     p.usage_limit(json, err, now, local)

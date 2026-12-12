@@ -478,3 +478,51 @@ fn completed_call_with_limit_stderr_is_kept() {
     assert!(!done.contains("DEFERRED"), "{done}");
     g.no_state_files();
 }
+
+/// claude's own error envelope (`is_error: true`) quoting a limit, at exit
+/// 0: the call did not complete, so it defers and pauses the runner until
+/// the reset, with no retry burned (not a FAIL graded from the limit text).
+#[test]
+fn claude_error_envelope_at_rc0_defers() {
+    let reset = epoch(fake_now().0) + 3 * 3_600;
+    let mut g = G0::new("", &[]);
+    let bin = g.fx.root().join("fakebin");
+    let state = g.fx.root().join("fakestate");
+    support::fakecli::install_scripted(&bin, "claude", &state);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut cli = bin.into_os_string();
+    cli.push(":");
+    cli.push(path);
+    g.ctx.cli_path = Some(cli);
+    fs::write(state.join("rc"), "0").unwrap();
+    fs::write(
+        state.join("stdout"),
+        format!(
+            r#"{{"type":"result","is_error":true,"result":"Claude AI usage limit reached|{reset}"}}"#
+        ),
+    )
+    .unwrap();
+    let a = g.task("a", "\n## Runner\nclaude\n", 1_000);
+
+    assert_eq!(g.drive(), SweepOutcome::NothingEligible);
+    assert_eq!(
+        g.events(),
+        [(
+            "a".into(),
+            RunOutcome::Deferred(Deferral::UsageLimit {
+                reset: Some(at(reset))
+            })
+        )]
+    );
+    assert_eq!(g.fx.calls().len(), 0, "the fake claude, not script.sh");
+    let calls = fs::read_dir(state.join("rec")).unwrap().count();
+    assert_eq!(calls, 1, "one work call: no grader, no strategy call");
+    assert_eq!(g.read("inbox/a.md"), a, "requeued unchanged");
+    assert_eq!(retries_from_task(&a), None, "no retry burned");
+    let marker = g.path(".auth-cooldown-claude");
+    assert_eq!(
+        g.read(".auth-cooldown-claude"),
+        format!("usage-limit {reset}\n")
+    );
+    assert_eq!(mtime(&marker), reset - COOLDOWN_MIN as i64 * 60);
+}

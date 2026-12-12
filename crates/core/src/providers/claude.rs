@@ -80,6 +80,14 @@ fn error_result(doc: &Value, out: &mut Emit<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Something for each document whose `.is_error` is `true`.
+fn error_flag(doc: &Value, out: &mut Emit<'_>) -> Result<(), Error> {
+    if matches!(jq::get(doc, "is_error")?, Some(Value::Bool(true))) {
+        out.string("1");
+    }
+    Ok(())
+}
+
 // ── the provider ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
@@ -173,6 +181,16 @@ impl Provider for Claude {
             return false;
         }
         grep::any_line(&bytes, &BROAD_RE)
+    }
+
+    /// Not completed also when a document of the capture says
+    /// `is_error: true`: the CLI's own error envelope, whatever its status.
+    fn completed(&self, status: i32, json: &Path) -> bool {
+        status == 0
+            && !self.json_text(json).is_empty()
+            && fs::read(json)
+                .map(|b| jq::run(&b, RAW, error_flag).stdout.is_empty())
+                .unwrap_or(true)
     }
 
     fn usage_limit(

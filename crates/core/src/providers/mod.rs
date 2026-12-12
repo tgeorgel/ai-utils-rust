@@ -74,6 +74,14 @@ pub trait Provider: Send + Sync {
     /// A `## Token Usage` fragment.
     fn usage_table(&self, capture: &Path) -> String;
     fn is_auth_failure(&self, capture: &Path) -> bool;
+    /// Whether a call that ended with `status` and wrote `json` completed:
+    /// only a call that did not can be at its usage limit
+    /// ([`limit::call_limit`]). Default: status 0 and a non-empty
+    /// [`Provider::json_text`]. A provider whose CLI reports an error in
+    /// its JSON at status 0 overrides it.
+    fn completed(&self, status: i32, json: &Path) -> bool {
+        status == 0 && !self.json_text(json).is_empty()
+    }
     /// A usage limit the CLI reported in `json` (stdout) or `err` (stderr),
     /// read from a CLI-level error only, never from agent prose in a
     /// completed result. The reset is [`limit::parse_reset`]'s, against
