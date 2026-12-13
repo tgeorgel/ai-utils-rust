@@ -1,6 +1,7 @@
-//! `legacy:ai-eval` through its shim: bash's argument loop, then five
+//! `legacy:ai-eval` through its shim: bash's argument loop, then seven
 //! invocations over stub providers (pass, fail, nothing to grade, a missing
-//! task file, an unknown option). The shim's own results are asserted on
+//! task file, and the three status-2 refusals: an extra positional, too
+//! few, an unknown option). The shim's own results are asserted on
 //! every platform; under `AIU_BASHREF=1`, a copy of
 //! `reference/ai-utils/ai-eval` and `lib.sh` runs the same invocations, and
 //! the two give equal status, stdout, stderr and output file.
@@ -284,7 +285,7 @@ fn seen(status: i32, stdout: &str, stderr: &str, output: Option<&str>) -> Seen {
     }
 }
 
-/// The five cases through the shim, each against its expected result; under
+/// The seven cases through the shim, each against its expected result; under
 /// `AIU_BASHREF=1`, also against bash's `ai-eval` on the same files.
 #[test]
 fn legacy_eval_matches_bash() {
@@ -311,6 +312,21 @@ fn legacy_eval_matches_bash() {
             "missing task file, named as typed",
             vec!["--runner", "pass", "missing.md", "result.md", "out.md"],
             seen(2, "", "ai-eval: task file not found: missing.md\n", None),
+        ),
+        (
+            "an extra positional",
+            vec!["task.md", "result.md", "out.md", "more.md"],
+            seen(
+                2,
+                "",
+                &format!("ai-eval: unexpected extra argument: more.md\n{USAGE}"),
+                None,
+            ),
+        ),
+        (
+            "too few positionals",
+            vec!["task.md"],
+            seen(2, "", USAGE, None),
         ),
         (
             "unknown option",

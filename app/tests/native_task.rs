@@ -4,26 +4,42 @@
 //! `task:prune-worktrees`.
 //!
 //! Every run has a scratch `HOME` (its `.config/ai-utils/config` and
-//! `providers/stub.sh`) and `TASKS_DIR`, and a `PATH` with no `tmux` on it:
-//! no test reaches a tmux server. The stub provider's `ai_run` appends one
+//! `providers/stub.sh`) and `TASKS_DIR`, and a `PATH` that is a scratch
+//! `bin/` of links to the tools the runs need, `tmux` never among them: no
+//! test reaches a tmux server, whichever directory the host keeps it in. The stub provider's `ai_run` appends one
 //! line to `calls` per call, so a test can tell a graded run (two calls: the
 //! work, then the grader) from one that stood ungraded (one).
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
-/// `PATH` without any directory holding a `tmux`.
-fn path_without_tmux() -> OsString {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let kept: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|d| !d.join("tmux").exists())
-        .collect();
-    std::env::join_paths(kept).unwrap()
+/// The tools a run reaches through `PATH`: the stub provider's shell and
+/// commands, the test commands' `timeout`, and what core's lookups use.
+/// Any the host lacks is left out.
+const TOOLS: [&str; 26] = [
+    "bash", "sh", "env", "cat", "printf", "echo", "timeout", "git", "rm", "mkdir", "mv", "cp",
+    "sleep", "date", "awk", "sed", "grep", "tr", "head", "tail", "wc", "mktemp", "dirname",
+    "basename", "realpath", "flock",
+];
+
+/// `bin`, filled with a link to the first executable of each of [`TOOLS`]
+/// on `path`; never `tmux`, wherever it lives.
+fn curated_bin(bin: &Path, path: &OsStr) {
+    fs::create_dir_all(bin).unwrap();
+    for tool in TOOLS {
+        let found = std::env::split_paths(path).map(|d| d.join(tool)).find(|p| {
+            fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        });
+        if let Some(target) = found {
+            symlink(target, bin.join(tool)).unwrap();
+        }
+    }
 }
 
 struct Scratch {
@@ -34,6 +50,14 @@ impl Scratch {
     /// The stub provider answers every call with a report ending in
     /// `verdict`; the config runs it by default, with no suggester.
     fn new(verdict: &str) -> Scratch {
+        Scratch::with_ai_run(&format!(
+            "printf '## Summary\\ndone\\n\\nVERDICT: {verdict}\\n' > \"$5\"; : > \"$6\";"
+        ))
+    }
+
+    /// As [`Scratch::new`], with `ai_run`'s body after the call is counted
+    /// (`$n` is this call's number, from 1; `$d` the scratch root).
+    fn with_ai_run(body: &str) -> Scratch {
         let s = Scratch {
             dir: tempfile::Builder::new()
                 .prefix("aiu-native-task-")
@@ -56,17 +80,21 @@ impl Scratch {
         s.put(
             "home/.config/ai-utils/providers/stub.sh",
             &format!(
-                "ai_run() {{ echo call >> '{calls}'; printf '## Summary\\ndone\\n\\nVERDICT: {verdict}\\n' > \"$5\"; : > \"$6\"; }}\n\
+                "ai_run() {{ d='{root}'; echo call >> \"$d/calls\"; n=$(wc -l < \"$d/calls\"); {body} }}\n\
                  ai_json_text() {{ cat \"$1\"; }}\n\
                  ai_usage_table() {{ :; }}\n\
                  ai_is_auth_failure() {{ return 1; }}\n\
                  ai_model_alias() {{ printf '%s\\n' \"$1\"; }}\n\
                  ai_preamble_extra() {{ :; }}\n",
-                calls = s.path("calls").display()
+                root = s.dir.path().display()
             ),
         );
         // The detached run's output lands here.
         s.put("tasks/cron.log", "");
+        curated_bin(
+            &s.path("bin"),
+            &std::env::var_os("PATH").unwrap_or_default(),
+        );
         s
     }
 
@@ -93,7 +121,7 @@ impl Scratch {
             .env("HOME", self.path("home"))
             .env("TASKS_DIR", self.tasks())
             .env("TZ", "UTC")
-            .env("PATH", path_without_tmux())
+            .env("PATH", self.path("bin"))
             .current_dir(self.path("home"))
             .stdin(Stdio::null());
         cmd
@@ -128,13 +156,28 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// A `tmux` beside `bash` in one `PATH` directory (`/usr/bin` on a usual
+/// Linux host) is left out of the scratch `bin/`, and `bash` kept; the
+/// scratch `PATH` of every test resolves no `tmux`.
 #[test]
-fn path_has_no_tmux() {
-    let path = path_without_tmux();
-    assert!(
-        std::env::split_paths(&path).all(|d| !d.join("tmux").exists()),
-        "{path:?}"
-    );
+fn bin_has_no_tmux() {
+    let d = tempfile::tempdir().unwrap();
+    let host = d.path().join("usr-bin");
+    fs::create_dir_all(&host).unwrap();
+    for tool in ["bash", "tmux", "cat"] {
+        let p = host.join(tool);
+        fs::write(&p, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bin = d.path().join("bin");
+    curated_bin(&bin, host.as_os_str());
+    assert!(bin.join("bash").exists());
+    assert!(bin.join("cat").exists());
+    assert!(!bin.join("tmux").exists());
+
+    let s = Scratch::new("PASS");
+    assert!(!s.path("bin/tmux").exists());
+    assert!(s.path("bin/bash").exists(), "no bash on the test's PATH");
 }
 
 /// `task:exec` grades in this process: no `ai-eval` exists anywhere, yet
@@ -339,5 +382,55 @@ fn list_names_task_commands() {
         "task:prune-worktrees",
     ] {
         assert!(stdout.contains(name), "{name}: {stdout}");
+    }
+}
+
+/// Review Focus 1 on the native run: SIGTERM to `task:exec` while the
+/// in-process grader's call (the second) runs. The run dies by TERM, its
+/// state file is gone, the task is still in `run/`, nothing is logged, and
+/// the grader's `sleep`, a descendant of the same `ai` process, is gone too.
+#[test]
+fn native_exec_signal_during_grading() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let s = Scratch::with_ai_run(
+        "if [ \"$n\" -ge 2 ]; then sleep 20 & echo $! > \"$d/sleep.pid\"; : > \"$d/started\"; wait; fi; \
+         printf '## Summary\\ndone\\n\\nVERDICT: PASS\\n' > \"$5\"; : > \"$6\";",
+    );
+    s.put("tasks/run/t.md", TASK);
+    let file = s.tasks().join("run/t.md");
+    let mut child = s
+        .ai(&["task:exec", file.to_str().unwrap(), "--runner", "stub"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let t0 = Instant::now();
+    while !s.path("started").exists() {
+        if t0.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("the grader's call never started");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sleeper: i32 = fs::read_to_string(s.path("sleep.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _reaper = Reaper(sleeper);
+    assert!(s.tasks().join("run/t.state").exists());
+
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    let status = child.wait().unwrap();
+
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{status:?}");
+    assert!(!s.tasks().join("run/t.state").exists(), "state kept");
+    assert!(file.exists(), "task moved");
+    assert!(!s.tasks().join("DONE.md").exists(), "logged");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(sleeper) {
+        assert!(Instant::now() < deadline, "the grader's sleep survived");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }

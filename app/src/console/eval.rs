@@ -138,7 +138,9 @@ async fn legacy_ai_eval(
 
 /// Grade a finished task's result against its test command and acceptance
 /// criteria. Exit: 0 pass, 1 fail, 2 nothing to grade, 3 inconclusive,
-/// 4 test command timed out, 5 unsatisfiable criteria.
+/// 4 test command timed out, 5 unsatisfiable criteria. `AI_RUNNER` and the
+/// `AI_WORKTREE` variables are ignored: a worktree task is graded in the
+/// main working directory.
 #[command("task:eval")]
 async fn task_eval(
     /// The task file.
