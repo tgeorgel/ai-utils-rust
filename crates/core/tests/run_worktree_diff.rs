@@ -922,3 +922,79 @@ stub_hook() { echo work > "$3/done.txt"; }
     assert!(!rx.root().join("repo/done.txt").exists());
     assert!(!rx.root().join("repo/.ai-worktrees/t").exists());
 }
+
+/// A proposal launch: the task and the variables it was given.
+type Launch = (String, Vec<(String, String)>);
+
+/// Records each proposal launch.
+#[derive(Default)]
+struct EnvProposals(std::cell::RefCell<Vec<Launch>>);
+
+impl ai_core::run::ProposalLauncher for EnvProposals {
+    fn launch(&self, task_name: &str, env: &[(String, String)]) {
+        self.0
+            .borrow_mut()
+            .push((task_name.to_owned(), env.to_vec()));
+    }
+}
+
+/// An isolated task graded UNSATISFIABLE: its proposal is launched with the
+/// run's three exported variables, as bash's `launch_proposal` inherits
+/// them.
+#[test]
+fn proposal_gets_the_worktree_env() {
+    let c = Case {
+        projects: &[(
+            "demo",
+            "# demo\n\n## Working Directory\n~/repo\n\n## Isolation\nworktree\n\n## Container Path\n/srv/app\n",
+        )],
+        prepare: repo,
+        ..case(
+            "# t\n\n## Project\ndemo\n\nGo.\n\n## Acceptance Criteria\n- it works\n",
+            vec![
+                (0, None, "## Summary\nworked"),
+                (
+                    0,
+                    None,
+                    "## Unsatisfiable Criteria\n- x\n\nVERDICT: UNSATISFIABLE",
+                ),
+            ],
+        )
+    };
+    let (fx, cfg, task) = setup(&c);
+    let ctx = support::eval::ctx(&fx, &cfg);
+    let notifier = support::run::LogNotifier::default();
+    let proposals = EnvProposals::default();
+    let deps = ai_core::run::RunDeps {
+        notifier: &notifier,
+        proposals: &proposals,
+        grader: &ai_core::run::grader::InProcess,
+        now: &support::run::fixed_now,
+        local_time: &support::utc_local,
+        project_lock_wait: None,
+        checkpoint: &|| {},
+    };
+    let args = ai_core::run::RunArgs {
+        task_file: &task,
+        runner_flag: None,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let o = ai_core::run::run(&ctx, &args, &deps, &mut out, &mut err);
+    assert_eq!(o, RunOutcome::NeedsReview(Review::Unsatisfiable));
+    let repo = std::fs::canonicalize(fx.root().join("repo")).unwrap();
+    let want = vec![(
+        "t".to_owned(),
+        vec![
+            (
+                "AI_WORKTREE".to_owned(),
+                repo.join(".ai-worktrees/t").display().to_string(),
+            ),
+            (
+                "AI_MAIN_WORKDIR".to_owned(),
+                fx.root().join("repo").display().to_string(),
+            ),
+            ("AI_CONTAINER_PATH".to_owned(), "/srv/app".to_owned()),
+        ],
+    )];
+    assert_eq!(proposals.0.take(), want);
+}

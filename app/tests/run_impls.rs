@@ -323,14 +323,16 @@ fn grade_fx() -> GradeFx {
     }
 }
 
-fn grade(fx: &GradeFx, bin: &Path, err: &mut Vec<u8>) -> ai_core::eval::Evaluation {
+/// The evaluation, and how many times the grader called the checkpoint.
+fn grade(fx: &GradeFx, bin: &Path, err: &mut Vec<u8>) -> (ai_core::eval::Evaluation, u32) {
     let wt = WorktreeInputs {
         worktree: fx.dir.join("wt"),
         main_workdir: fx.dir.join("main"),
         container_path: String::new(),
     };
     let env = vec![("AI_EXTRA".to_owned(), "x y".to_owned())];
-    ExecGrader {
+    let checkpoints = std::cell::Cell::new(0);
+    let ev = ExecGrader {
         bin: bin.to_owned(),
     }
     .grade(
@@ -345,9 +347,11 @@ fn grade(fx: &GradeFx, bin: &Path, err: &mut Vec<u8>) -> ai_core::eval::Evaluati
             env: &env,
             now: &SystemTime::now,
             local_time: &local_time,
+            checkpoint: &|| checkpoints.set(checkpoints.get() + 1),
         },
         err,
-    )
+    );
+    (ev, checkpoints.get())
 }
 
 #[test]
@@ -376,8 +380,9 @@ fn exec_grader_status_table() {
             ),
         );
         let mut err = Vec::new();
-        let ev = grade(&fx, &bin, &mut err);
+        let (ev, checkpoints) = grade(&fx, &bin, &mut err);
         assert_eq!(ev.code, *want, "{tail}");
+        assert_eq!(checkpoints, 1, "the checkpoint follows the wait: {tail}");
         assert_eq!(ev.report.as_deref(), Some("V"), "{tail}");
         assert!(ev.limit.is_none());
         let rec = fs::read_to_string(&argv).unwrap();
@@ -414,8 +419,9 @@ fn exec_grader_missing() {
     }] {
         fs::write(&fx.result, "R\n").unwrap();
         let mut err = Vec::new();
-        let ev = grade(&fx, &bin, &mut err);
+        let (ev, checkpoints) = grade(&fx, &bin, &mut err);
         assert_eq!(ev.code, EvalCode::NothingToGrade);
+        assert_eq!(checkpoints, 0, "no child, no wait");
         assert!(ev.limit.is_none());
         assert_eq!(ev.report.unwrap_or_default(), "");
         assert_eq!(
@@ -449,16 +455,14 @@ fn proposal_skipped_when_not_executable() {
     ExecProposalLauncher {
         bin: bin.clone(),
         tree: d.path().to_owned(),
-        worktree_env: Vec::new(),
     }
-    .launch("demo");
+    .launch("demo", &[]);
     ExecProposalLauncher {
         bin: d.path().join("absent"),
         tree: d.path().to_owned(),
-        worktree_env: Vec::new(),
     }
-    .launch("demo");
-    NoProposals.launch("demo");
+    .launch("demo", &[]);
+    NoProposals.launch("demo", &[]);
     std::thread::sleep(Duration::from_secs(1));
     assert!(!rec.exists());
 }
@@ -478,9 +482,8 @@ fn proposal_runs_detached_with_tree_and_worktree() {
     ExecProposalLauncher {
         bin,
         tree: tree.clone(),
-        worktree_env: vec![("AI_WORKTREE".to_owned(), "/w t".to_owned())],
     }
-    .launch("demo");
+    .launch("demo", &[("AI_WORKTREE".to_owned(), "/w t".to_owned())]);
     let got = wait_for(&rec);
     let lines: Vec<&str> = got.lines().collect();
     assert_eq!(lines[..3], ["demo", &*tree.to_string_lossy(), "/w t"]);
@@ -505,9 +508,8 @@ fn proposal_does_not_inherit_lock() {
     ExecProposalLauncher {
         bin,
         tree: tree.clone(),
-        worktree_env: Vec::new(),
     }
-    .launch("demo");
+    .launch("demo", &[]);
     let got = wait_for(&rec);
     let lines: Vec<&str> = got.lines().collect();
     assert_eq!(lines[0], "demo");

@@ -36,7 +36,10 @@ use std::time::{Duration, SystemTime};
 
 /// Starts `ai-propose` for a task grading just sent to `review/`.
 pub trait ProposalLauncher {
-    fn launch(&self, task_name: &str);
+    /// `env` is what the run has exported by then (an isolated run's
+    /// `AI_WORKTREE`, `AI_MAIN_WORKDIR`, `AI_CONTAINER_PATH`), which the
+    /// proposal inherits in bash.
+    fn launch(&self, task_name: &str, env: &[(String, String)]);
 }
 
 /// One `ai-task --run FILE [--runner NAME]`.
@@ -60,6 +63,13 @@ pub struct RunDeps<'a> {
     pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
     /// The project lock wait; `None` is `project_lock_wait_min` minutes.
     pub project_lock_wait: Option<Duration>,
+    /// Called right after every child the run waits for (the work call, a
+    /// worktree step, the grader and its test commands, the strategy pass,
+    /// the suggester), before the run acts on its exit. A signal handler
+    /// that is about to end the process parks the run here, so a child
+    /// killed by that signal never reads as the child's own exit. Tests
+    /// pass a no-op.
+    pub checkpoint: &'a dyn Fn(),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -580,7 +590,9 @@ impl Run<'_> {
                 worktree_key(&f, &c)
             });
             if let Some(pkey) = pkey {
-                match worktree_base_ref(&main, &pkey, &base_branch) {
+                let found = worktree_base_ref(&main, &pkey, &base_branch);
+                (self.deps.checkpoint)();
+                match found {
                     Ok(b) if b == format!("ai/{pkey}") => base = b,
                     Ok(_) => {}
                     Err(reason) => return refuse(self, &reason, err),
@@ -588,7 +600,9 @@ impl Run<'_> {
             }
         }
         if base.is_empty() {
-            match worktree_base_ref(&main, &dep, &base_branch) {
+            let found = worktree_base_ref(&main, &dep, &base_branch);
+            (self.deps.checkpoint)();
+            match found {
                 Ok(b) => base = b,
                 Err(reason) => return refuse(self, &reason, err),
             }
@@ -596,7 +610,9 @@ impl Run<'_> {
 
         // Its stderr goes to a temporary file bash deletes; only the last
         // line survives, as the reason.
-        let worktree = match worktree_ensure(&main, &key, &base, &mut io::sink()) {
+        let ensured = worktree_ensure(&main, &key, &base, &mut io::sink());
+        (self.deps.checkpoint)();
+        let worktree = match ensured {
             Ok(w) => w,
             Err(e) => {
                 let reason = if e.message.is_empty() {
@@ -610,6 +626,7 @@ impl Run<'_> {
         let branch = format!("ai/{key}");
         // Best effort, as bash's `|| true`.
         let _ = branch_base_record(&main, &key, &base_branch);
+        (self.deps.checkpoint)();
         let project_file = tree.projects().join(format!("{proj}.md"));
         let container_path = field_file(&project_file, "Container Path").replace('`', "");
 
@@ -643,7 +660,9 @@ impl Run<'_> {
 
         let script = section_file(&project_file, "Worktree Setup");
         let limit = ctx.cfg.task_timeout_min().saturating_mul(60);
-        if !worktree_setup(&worktree, &main, &script, limit, err) {
+        let set_up = worktree_setup(&worktree, &main, &script, limit, err);
+        (self.deps.checkpoint)();
+        if !set_up {
             self.log(
                 &format!(
                     "DEFERRED (## Worktree Setup failed in {} — not counted as retry)",
@@ -768,7 +787,9 @@ impl Run<'_> {
             err_out: errf.path().to_path_buf(),
             env: self.env(),
         };
-        let status = match self.provider.run(&req) {
+        let ran = self.provider.run(&req);
+        (self.deps.checkpoint)();
+        let status = match ran {
             Ok(s) => s,
             Err(e) => {
                 let _ = writeln!(err, "ai-task: {}: {}", self.provider.name(), io_text(&e));
@@ -778,7 +799,11 @@ impl Run<'_> {
         let (json, errf) = (json.path(), errf.path());
         let p = self.provider.as_ref();
 
-        if p.is_auth_failure(json) || p.is_auth_failure(errf) {
+        // A shell provider reads its captures in children of its own: each
+        // reading is followed by the checkpoint before the run acts on it.
+        let auth = p.is_auth_failure(json) || p.is_auth_failure(errf);
+        (self.deps.checkpoint)();
+        if auth {
             let mut block =
                 b"Deferred: authentication failure (no work performed, retry not counted).\n"
                     .to_vec();
@@ -811,7 +836,9 @@ impl Run<'_> {
         }
 
         let now = SystemTime::now();
-        if let Some(limit) = call_limit(p, status, json, errf, now, self.deps.local_time) {
+        let limit = call_limit(p, status, json, errf, now, self.deps.local_time);
+        (self.deps.checkpoint)();
+        if let Some(limit) = limit {
             let reset = effective_reset(limit.reset, now);
             let until = self.paused_until(reset);
             let mut block =
@@ -853,7 +880,9 @@ impl Run<'_> {
             }
         }
 
-        if status != 0 && p.json_text(json).is_empty() {
+        let silent = status != 0 && p.json_text(json).is_empty();
+        (self.deps.checkpoint)();
+        if silent {
             let reason = if status == 124 {
                 format!("timed out after {}m", self.ctx.cfg.task_timeout_min())
             } else {

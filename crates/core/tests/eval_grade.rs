@@ -509,6 +509,7 @@ fn grader_provider_resolves_under_ctx_home() {
         env: &[],
         now: &std::time::SystemTime::now,
         local_time: &support::utc_local,
+        checkpoint: &|| {},
     };
     let mut err = Vec::new();
     let ev = evaluate(&ctx, &args, &mut err);

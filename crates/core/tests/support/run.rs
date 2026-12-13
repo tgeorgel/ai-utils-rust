@@ -39,7 +39,7 @@ impl Notifier for LogNotifier {
 pub struct Proposals(pub RefCell<Vec<String>>);
 
 impl ProposalLauncher for Proposals {
-    fn launch(&self, task_name: &str) {
+    fn launch(&self, task_name: &str, _env: &[(String, String)]) {
         self.0.borrow_mut().push(task_name.to_owned());
     }
 }
@@ -161,6 +161,7 @@ pub fn rust_side(
         now: &fixed_now,
         local_time: &super::utc_local,
         project_lock_wait,
+        checkpoint: &|| {},
     };
     let args = RunArgs {
         task_file: task,

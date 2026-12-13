@@ -8,19 +8,17 @@ use super::detached;
 use crate::legacy::is_executable;
 
 /// bash's `launch_proposal` (l.144): `<bin> <task>` when `bin` is
-/// executable, detached in its own session, with `TASKS_DIR` and, for an
-/// isolated run, the worktree variables. Any failure is ignored: a
-/// proposal changes nothing about the task's outcome.
+/// executable, detached in its own session, with `TASKS_DIR` and the
+/// variables the run has exported (an isolated run's worktree triple). Any
+/// failure is ignored: a proposal changes nothing about the task's outcome.
 pub struct ExecProposalLauncher {
     /// [`crate::legacy::LegacyEnv::propose_bin`].
     pub bin: PathBuf,
     pub tree: PathBuf,
-    /// What bash has exported by then (`AI_WORKTREE` and friends).
-    pub worktree_env: Vec<(String, String)>,
 }
 
 impl ProposalLauncher for ExecProposalLauncher {
-    fn launch(&self, task_name: &str) {
+    fn launch(&self, task_name: &str, env: &[(String, String)]) {
         if !is_executable(&self.bin) {
             return;
         }
@@ -31,7 +29,7 @@ impl ProposalLauncher for ExecProposalLauncher {
         // proposal.
         let _ = command
             .arg(task_name)
-            .envs(self.worktree_env.iter().map(|(k, v)| (k, v)))
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .spawn();
     }
 }
@@ -40,5 +38,5 @@ impl ProposalLauncher for ExecProposalLauncher {
 pub struct NoProposals;
 
 impl ProposalLauncher for NoProposals {
-    fn launch(&self, _task_name: &str) {}
+    fn launch(&self, _task_name: &str, _env: &[(String, String)]) {}
 }

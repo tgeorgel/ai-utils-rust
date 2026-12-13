@@ -140,7 +140,8 @@ pub(crate) fn cap(raw: &str) -> Option<i64> {
 /// them; the number written. Nothing when the suggester is disabled or the
 /// task has no project. `project` is the task's raw `## Project`, `model`
 /// the executor's; `env` is what the run has exported (an isolated run's
-/// worktree variables), passed to the agent call.
+/// worktree variables), passed to the agent call. `checkpoint` is called
+/// right after the agent call's wait ([`crate::run::RunDeps::checkpoint`]).
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
     ctx: &Ctx,
@@ -151,6 +152,7 @@ pub fn generate(
     task_name: &str,
     model: &str,
     env: &[(String, String)],
+    checkpoint: &dyn Fn(),
     out: &mut dyn Write,
 ) -> u32 {
     if !ctx.cfg.suggest_enabled() || project.is_empty() {
@@ -182,6 +184,7 @@ pub fn generate(
         &prompt(project, task_name, max, &targets, task_file, result_file),
         model,
         env,
+        checkpoint,
     );
     if text.is_empty() {
         let _ = writeln!(
@@ -228,6 +231,7 @@ fn ask(
     prompt: &str,
     model: &str,
     env: &[(String, String)],
+    checkpoint: &dyn Fn(),
 ) -> String {
     let (Ok(json), Ok(errf)) = (
         tempfile::NamedTempFile::new(),
@@ -245,7 +249,10 @@ fn ask(
         env: env.to_vec(),
     };
     let _ = provider.run(&req);
-    provider.json_text(json.path())
+    checkpoint();
+    let text = provider.json_text(json.path());
+    checkpoint();
+    text
 }
 
 /// The suggester prompt, copied from `ai-task` (`tests/prompt.rs` compares

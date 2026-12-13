@@ -73,6 +73,7 @@ fn graded_run(config: &str) -> (RunOutcome, Fixture, u32, Vec<String>) {
         now: &fixed_now,
         local_time: &support::utc_local,
         project_lock_wait: None,
+        checkpoint: &|| {},
     };
     let args = RunArgs {
         task_file: &task,
@@ -126,4 +127,94 @@ fn announce_default_is_bash() {
          Result  : /t/tasks/done/*_first.md\n"
     );
     let _: PathBuf = c.task_file;
+}
+
+/// A run on the stub provider, graded in-process, with a checkpoint that
+/// records at each call whether `DONE.md` exists and whether the task is
+/// still in `run/`: the outcome and those snapshots.
+fn checkpointed_run(
+    config: &str,
+    task: &str,
+    responses: &[&str],
+) -> (RunOutcome, Vec<(bool, bool)>) {
+    let fx = Fixture::new();
+    let cfg = fx.config(config);
+    fx.script_provider("alpha");
+    for (n, text) in responses.iter().enumerate() {
+        fx.respond(n + 1, 0, None, text);
+    }
+    let inbox = fx.task("t", task, 1_000);
+    std::fs::create_dir_all(fx.tasks().join("run")).unwrap();
+    let file = fx.tasks().join("run/t.md");
+    std::fs::rename(inbox, &file).unwrap();
+
+    let ctx = support::eval::ctx(&fx, &cfg);
+    let (notifier, proposals) = (LogNotifier::default(), Proposals::default());
+    let seen = std::cell::RefCell::new(Vec::new());
+    let checkpoint = || {
+        seen.borrow_mut()
+            .push((fx.tasks().join("DONE.md").exists(), file.exists()));
+    };
+    let deps = RunDeps {
+        notifier: &notifier,
+        proposals: &proposals,
+        grader: &ai_core::run::grader::InProcess,
+        now: &fixed_now,
+        local_time: &support::utc_local,
+        project_lock_wait: None,
+        checkpoint: &checkpoint,
+    };
+    let args = RunArgs {
+        task_file: &file,
+        runner_flag: None,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let o = run(&ctx, &args, &deps, &mut out, &mut err);
+    (o, seen.take())
+}
+
+const CHECKED_TASK: &str =
+    "# t\n\n## Project\ndemo\n\n## Test Command\ntrue\n\n## Acceptance Criteria\n- x\n";
+
+/// The checkpoints of the work phase: the call, then each reading of its
+/// captures (auth, usage limit, empty response).
+const WORK: usize = 4;
+
+/// The checkpoint follows every child wait, and every one before the run
+/// writes `DONE.md` or moves the task comes before those writes: the work
+/// phase, the test command, the grader's call, the grading's return, then
+/// (after the log line, before the archive) the suggester's call and its
+/// reading.
+#[test]
+fn checkpoint_follows_every_child_wait_on_a_pass() {
+    let (o, seen) = checkpointed_run(
+        "default_runner=alpha\n",
+        CHECKED_TASK,
+        &["done", "- [PASS] x: yes\n\nVERDICT: PASS\n", "NONE"],
+    );
+    assert_eq!(
+        o,
+        RunOutcome::Completed {
+            grade_only: false,
+            agent_status: 0
+        }
+    );
+    let mut want = vec![(false, true); WORK + 3];
+    want.extend([(true, true); 2]);
+    assert_eq!(seen, want);
+}
+
+/// A second failure: the work phase, the test command, the grader's call,
+/// the grading's return, and the strategy pass and its reading, all before
+/// the requeue.
+#[test]
+fn checkpoint_follows_every_child_wait_on_a_failure() {
+    let task = format!("{CHECKED_TASK}\n## Retries\n1\n");
+    let (o, seen) = checkpointed_run(
+        "default_runner=alpha\nsuggest_enabled=0\n",
+        &task,
+        &["done", "- [FAIL] x: no\n\nVERDICT: FAIL\n", "another way"],
+    );
+    assert_eq!(o, RunOutcome::Requeued { retry: 2 });
+    assert_eq!(seen, vec![(false, true); WORK + 5]);
 }

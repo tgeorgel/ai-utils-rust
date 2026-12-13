@@ -198,9 +198,9 @@ impl BriefSpawner for Decomposer<'_> {
 /// on) runs `ai-propose <task>` in-process.
 struct Drafter<'a>(&'a G0);
 impl ProposalLauncher for Drafter<'_> {
-    fn launch(&self, task_name: &str) {
+    fn launch(&self, task_name: &str, env: &[(String, String)]) {
         let g = self.0;
-        g.proposals.launch(task_name);
+        g.proposals.launch(task_name, env);
         if g.drafts.get() {
             let o = g.propose(Mode::Draft, task_name);
             g.draft_outputs.borrow_mut().push(o);
@@ -496,6 +496,7 @@ impl G0 {
             now: &now,
             local_time: &local_time,
             project_lock_wait: Some(Duration::from_secs(5)),
+            checkpoint: &|| {},
         };
         let args = RunArgs {
             task_file: &c.task_file,

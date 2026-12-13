@@ -68,7 +68,9 @@ impl Grader for ExecGrader {
                 .env("AI_CONTAINER_PATH", &w.container_path);
         }
 
-        let status = match command.status() {
+        let ran = command.status();
+        (args.checkpoint)();
+        let status = match ran {
             // Killed by a signal: bash's `$?` is 128 + n.
             Ok(s) => s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)),
             // bash's own statuses for a command it cannot run.

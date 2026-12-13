@@ -135,6 +135,7 @@ fn run_with(
         now,
         local_time: &support::utc_local,
         project_lock_wait: None,
+        checkpoint: &|| {},
     };
     let args = ai_core::run::RunArgs {
         task_file: task,
@@ -438,6 +439,7 @@ fn model_read_after_the_lock_wait() {
         now: &fixed_now,
         local_time: &support::utc_local,
         project_lock_wait: Some(Duration::from_secs(10)),
+        checkpoint: &|| {},
     };
     let args = ai_core::run::RunArgs {
         task_file: &task,

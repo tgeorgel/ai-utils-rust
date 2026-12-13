@@ -192,6 +192,7 @@ pub fn rust_on(s: &Setup, inv: &Inv) -> Outcome {
         env: &env,
         now: &std::time::SystemTime::now,
         local_time: &super::utc_local,
+        checkpoint: &|| {},
     };
     let mut err = Vec::new();
     let ev = evaluate(&ctx(&s.fx, &s.cfg), &args, &mut err);

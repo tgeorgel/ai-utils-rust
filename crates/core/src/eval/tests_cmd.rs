@@ -85,6 +85,8 @@ pub(crate) struct TestEnv<'a> {
     /// The worktree each command starts from (`( cd "$WORKTREE" && … )`),
     /// or none: `ai-eval`'s own directory.
     pub cwd: Option<&'a Path>,
+    /// Called after each command's wait.
+    pub checkpoint: &'a dyn Fn(),
 }
 
 /// `timeout <sec> bash -c <cmd> >> capture 2>&1`, from `env.cwd` when
@@ -242,7 +244,9 @@ pub(crate) fn run_tests(
         let stdin = reader
             .try_clone()
             .map_or_else(|_| Stdio::null(), Stdio::from);
-        match run_one(&cmd, env, &capture, stdin) {
+        let status = run_one(&cmd, env, &capture, stdin);
+        (env.checkpoint)();
+        match status {
             0 => {}
             124 => {
                 timed_out = Some(cmd);
@@ -261,7 +265,9 @@ pub(crate) fn run_tests(
     // loop's redirect, so with ai-eval's own stdin.
     if timed_out.is_none() && failed.is_none() && !blank(&acc) {
         ran = true;
-        match run_one(&acc, env, &capture, Stdio::inherit()) {
+        let status = run_one(&acc, env, &capture, Stdio::inherit());
+        (env.checkpoint)();
+        match status {
             0 => {}
             124 => timed_out = Some(acc),
             code => failed = Some((code, acc)),

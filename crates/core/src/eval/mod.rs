@@ -70,6 +70,9 @@ pub struct EvalArgs<'a> {
     pub now: &'a dyn Fn() -> SystemTime,
     /// The local time of an epoch: a usage limit's reset time.
     pub local_time: &'a dyn Fn(i64) -> DateTime<FixedOffset>,
+    /// Called right after each child the evaluation waits for (every test
+    /// command, the grader's call): see [`crate::run::RunDeps::checkpoint`].
+    pub checkpoint: &'a dyn Fn(),
 }
 
 /// `ai-eval`'s exit status. The numbers are the interface `ai-task` branches
@@ -198,6 +201,7 @@ pub fn evaluate(ctx: &Ctx, args: &EvalArgs, err: &mut dyn Write) -> Evaluation {
         env: args.env,
         // `( cd "$WORKTREE" && … )`.
         cwd: worktree.map(|w| w.worktree.as_path()),
+        checkpoint: args.checkpoint,
     };
     let tests = match tests_cmd::run_tests(&task, &env, err) {
         Ok(t) => t,
@@ -351,7 +355,9 @@ fn grade(
         err_out: errf.path().to_path_buf(),
         env: grader_env(args),
     };
-    let status = provider.run(&req).unwrap_or_else(|e| {
+    let ran = provider.run(&req);
+    (args.checkpoint)();
+    let status = ran.unwrap_or_else(|e| {
         let _ = writeln!(err, "ai-eval: ai_run: {e}");
         127
     });

@@ -170,6 +170,7 @@ impl Tree {
             now: &fixed_now,
             local_time: &support::utc_local,
             project_lock_wait: None,
+            checkpoint: &|| {},
         };
         let args = RunArgs {
             task_file: task,

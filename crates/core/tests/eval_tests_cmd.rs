@@ -314,6 +314,7 @@ fn missing_task_or_result_file_is_2() {
                     env: &[],
                     now: &std::time::SystemTime::now,
                     local_time: &support::utc_local,
+                    checkpoint: &|| {},
                 };
                 let ev = evaluate(&ctx(&s.fx, &s.cfg), &args, &mut err);
                 Outcome {

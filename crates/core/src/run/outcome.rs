@@ -72,9 +72,11 @@ impl Run<'_> {
                 env: &env,
                 now: &SystemTime::now,
                 local_time: self.deps.local_time,
+                checkpoint: self.deps.checkpoint,
             },
             err,
         );
+        (self.deps.checkpoint)();
         // `cat "$EVAL_OUTPUT"`: an output file ai-eval never wrote is empty.
         let report = ev.report.unwrap_or_default();
         // After the grader's call: the clock its limit pauses from.
@@ -312,10 +314,14 @@ impl Run<'_> {
             err_out: errf.path().to_path_buf(),
             env: self.env(),
         };
-        if let Err(e) = self.provider.run(&req) {
+        let ran = self.provider.run(&req);
+        (self.deps.checkpoint)();
+        if let Err(e) = ran {
             let _ = writeln!(err, "ai-task: {}: {}", self.provider.name(), io_text(&e));
         }
-        Ok(self.provider.json_text(json.path()))
+        let text = self.provider.json_text(json.path());
+        (self.deps.checkpoint)();
+        Ok(text)
     }
 
     /// PASS (and nothing to grade): an isolated task's work landed, then
@@ -365,6 +371,7 @@ impl Run<'_> {
             &self.task_name,
             model,
             &self.env(),
+            self.deps.checkpoint,
             out,
         );
 
@@ -430,7 +437,9 @@ impl Run<'_> {
         msg.extend_from_slice(format!("\nAI-Task: {}\n", self.task_name).as_bytes());
         std::fs::write(msg_file.path(), &msg).map_err(|e| abort_io(err, msg_file.path(), &e))?;
 
-        let note = if worktree_commit(&iso.worktree, msg_file.path(), &env) {
+        let committed = worktree_commit(&iso.worktree, msg_file.path(), &env);
+        (self.deps.checkpoint)();
+        let note = if committed {
             // `WT_HEAD=$(git -C "$WORKTREE" rev-parse --short HEAD)`: a
             // plain assignment, so its failure stops bash; git's stderr
             // reaches the run's.
@@ -440,8 +449,9 @@ impl Run<'_> {
                 .args(["rev-parse", "--short", "HEAD"])
                 .envs(env.iter().map(|(k, v)| (k, v)))
                 .stdin(std::process::Stdio::null())
-                .output()
-                .map_err(|e| abort(err, format!("git: {}", io_text(&e))))?;
+                .output();
+            (self.deps.checkpoint)();
+            let out = out.map_err(|e| abort(err, format!("git: {}", io_text(&e))))?;
             let _ = err.write_all(&out.stderr);
             if !out.status.success() {
                 // bash exits with git's status; a signal reads as 128 + n.
@@ -476,7 +486,7 @@ impl Run<'_> {
             } else {
                 let project_file = self.ctx.tree.projects().join(format!("{}.md", iso.project));
                 let teardown = section_file(&project_file, "Worktree Teardown");
-                if worktree_remove(
+                let removed = worktree_remove(
                     &iso.main_workdir,
                     &iso.key,
                     &teardown,
@@ -484,7 +494,9 @@ impl Run<'_> {
                     &iso.project,
                     &env,
                     &mut rm_err,
-                ) {
+                );
+                (self.deps.checkpoint)();
+                if removed {
                     format!("{} at {head} (worktree removed)", iso.branch)
                 } else {
                     format!(
@@ -556,7 +568,7 @@ impl Run<'_> {
     /// `launch_proposal`: only when `review_proposals` is on.
     fn launch_proposal(&self) {
         if self.ctx.cfg.review_proposals() {
-            self.deps.proposals.launch(&self.task_name);
+            self.deps.proposals.launch(&self.task_name, &self.env());
         }
     }
 }
