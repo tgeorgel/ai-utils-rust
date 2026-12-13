@@ -20,4 +20,10 @@ laravel-rust = { version = "0.3", default-features = false }
 ai-core = { path = "../crates/core" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
+# The run guard's handler thread (`run::signals`).
+signal-hook = "0.3.18"
 tempfile = "3.27.0"
+
+# `proc_listchildpids` and `proc_pidinfo`, for the run guard's tree walk.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.191"

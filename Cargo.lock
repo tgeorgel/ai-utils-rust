@@ -68,7 +68,9 @@ dependencies = [
  "ai-core",
  "chrono",
  "laravel-rust",
+ "libc",
  "rustix",
+ "signal-hook",
  "tempfile",
 ]
 

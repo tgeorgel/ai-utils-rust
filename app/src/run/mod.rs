@@ -5,10 +5,12 @@
 
 mod grade;
 mod propose;
+mod signals;
 mod spawn;
 
 pub use grade::ExecGrader;
 pub use propose::{ExecProposalLauncher, NoProposals};
+pub use signals::{RunGuard, descendants, install_run_guard};
 pub use spawn::{NoSessions, SetsidSpawner, TmuxSpawner};
 
 use std::fs::File;
