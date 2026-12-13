@@ -6,7 +6,7 @@ use super::{
     Deferral, Isolated, Review, Run, RunOutcome, Step, abort, abort_io, abort_status, io_text,
     temp_file,
 };
-use crate::eval::{EvalArgs, EvalCode, WorktreeInputs, evaluate};
+use crate::eval::{EvalArgs, EvalCode, WorktreeInputs};
 use crate::prompt::strategy_prompt;
 use crate::providers::RunRequest;
 use crate::providers::limit::{UsageLimit, effective_reset};
@@ -60,7 +60,7 @@ impl Run<'_> {
             main_workdir: i.main_workdir.clone(),
             container_path: i.container_path.clone(),
         });
-        let ev = evaluate(
+        let ev = self.deps.grader.grade(
             self.ctx,
             &EvalArgs {
                 task_file: self.task_file,

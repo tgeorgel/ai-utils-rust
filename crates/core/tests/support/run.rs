@@ -157,6 +157,7 @@ pub fn rust_side(
     let deps = RunDeps {
         notifier: &notifier,
         proposals: &proposals,
+        grader: &ai_core::run::grader::InProcess,
         now: &fixed_now,
         local_time: &super::utc_local,
         project_lock_wait,

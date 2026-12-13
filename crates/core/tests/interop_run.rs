@@ -166,6 +166,7 @@ fn rust_run(fx: &Fixture, cfg: &str, task: &Path) -> RunOutcome {
     let deps = RunDeps {
         notifier: &notifier as &dyn Notifier,
         proposals: &proposals,
+        grader: &ai_core::run::grader::InProcess,
         now: &fixed_now,
         local_time: &support::utc_local,
         project_lock_wait: None,

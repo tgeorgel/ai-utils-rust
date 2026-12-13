@@ -1,5 +1,6 @@
 //! One task run (`ai-task --run FILE`, l.518 onwards).
 
+pub mod grader;
 pub mod log;
 mod outcome;
 
@@ -51,6 +52,8 @@ pub struct RunArgs<'a> {
 pub struct RunDeps<'a> {
     pub notifier: &'a dyn Notifier,
     pub proposals: &'a dyn ProposalLauncher,
+    /// Grades the result: [`grader::InProcess`] in production.
+    pub grader: &'a dyn grader::Grader,
     /// Local time; read at every bash `date` call.
     pub now: &'a dyn Fn() -> NaiveDateTime,
     /// The local time of an epoch: a usage limit's reset time.

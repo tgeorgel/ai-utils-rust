@@ -101,6 +101,20 @@ impl EvalCode {
             EvalCode::Unsatisfiable => 5,
         }
     }
+
+    /// The code of an `ai-eval` exit status, as bash's chain reads it:
+    /// 3, 4, 5, 2, 1 and 0 are themselves; anything else falls to the
+    /// chain's tail, PASS.
+    pub fn from_status(status: i32) -> EvalCode {
+        match status {
+            1 => EvalCode::Fail,
+            2 => EvalCode::NothingToGrade,
+            3 => EvalCode::Inconclusive,
+            4 => EvalCode::TestTimeout,
+            5 => EvalCode::Unsatisfiable,
+            _ => EvalCode::Pass,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

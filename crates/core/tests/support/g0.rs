@@ -492,6 +492,7 @@ impl G0 {
         let deps = RunDeps {
             notifier: &self.notifications,
             proposals: &Drafter(self),
+            grader: &ai_core::run::grader::InProcess,
             now: &now,
             local_time: &local_time,
             project_lock_wait: Some(Duration::from_secs(5)),

@@ -131,6 +131,7 @@ fn run_with(
     let deps = ai_core::run::RunDeps {
         notifier: &notifier,
         proposals: &proposals,
+        grader: &ai_core::run::grader::InProcess,
         now,
         local_time: &support::utc_local,
         project_lock_wait: None,
@@ -433,6 +434,7 @@ fn model_read_after_the_lock_wait() {
     let deps = ai_core::run::RunDeps {
         notifier: &notifier,
         proposals: &proposals,
+        grader: &ai_core::run::grader::InProcess,
         now: &fixed_now,
         local_time: &support::utc_local,
         project_lock_wait: Some(Duration::from_secs(10)),

@@ -53,6 +53,20 @@ pub struct Claimed {
 /// Starts the run of a claimed task (production: a detached tmux session).
 pub trait Spawner {
     fn spawn(&self, claimed: &Claimed) -> io::Result<()>;
+
+    /// The three lines printed once the run started. Bash's name tmux;
+    /// a spawner that starts the run another way says so here.
+    fn announce(&self, claimed: &Claimed, done_dir: &Path, out: &mut dyn Write) {
+        let name = task_name(&claimed.task_file);
+        let s = &claimed.session;
+        let _ = writeln!(
+            out,
+            "Task '{name}' started in tmux session '{s}' (runner: {}).",
+            claimed.runner
+        );
+        let _ = writeln!(out, "Monitor : tmux attach -t {s}");
+        let _ = writeln!(out, "Result  : {}/*_{name}.md", done_dir.display());
+    }
 }
 
 /// What the sweep talks to besides the tree.
@@ -522,14 +536,6 @@ pub fn sweep(
         );
         return SweepOutcome::SpawnFailed(claimed);
     }
-    let name = task_name(&claimed.task_file);
-    let s = &claimed.session;
-    let _ = writeln!(
-        out,
-        "Task '{name}' started in tmux session '{s}' (runner: {}).",
-        claimed.runner
-    );
-    let _ = writeln!(out, "Monitor : tmux attach -t {s}");
-    let _ = writeln!(out, "Result  : {}/*_{name}.md", tree.done().display());
+    deps.spawner.announce(&claimed, &tree.done(), out);
     SweepOutcome::Claimed(claimed)
 }
