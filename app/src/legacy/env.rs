@@ -1,11 +1,12 @@
-//! The only place in `app` that reads the process environment.
+//! The shim's environment. With `crate::env`, the only place in `app` that
+//! reads the process environment.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use ai_core::config::{Config, config_path_from, tasks_dir_from};
+use ai_core::config::{Config, tasks_dir_from};
 use ai_core::ctx::Ctx;
-use ai_core::tree::Tree;
+use ai_core::eval::WorktreeInputs;
 use chrono::{DateTime, FixedOffset, Local};
 
 /// What the shim hands to a `legacy:*` command, as bash's scripts see it.
@@ -18,11 +19,19 @@ pub struct LegacyEnv {
     pub path: Option<OsString>,
     /// `TMPDIR`, where bash's `mktemp` creates its files.
     pub tmp_env: Option<OsString>,
+    /// `AI_RUNNER`, which `ai-task` exports to `ai-eval`.
+    pub ai_runner_env: Option<OsString>,
+    /// `AI_WORKTREE`, `AI_MAIN_WORKDIR`, `AI_CONTAINER_PATH`: an isolated
+    /// run's worktree, exported to `ai-eval`.
+    pub worktree_env: Option<OsString>,
+    pub main_workdir_env: Option<OsString>,
+    pub container_path_env: Option<OsString>,
 }
 
 impl LegacyEnv {
-    /// Reads `AI_SCRIPT_DIR`, `HOME`, `TASKS_DIR`, `PATH` and `TMPDIR` through `get`.
-    /// An empty `AI_SCRIPT_DIR` counts as unset; a missing `HOME` is `/`.
+    /// Reads `AI_SCRIPT_DIR`, `HOME`, `TASKS_DIR`, `PATH`, `TMPDIR`,
+    /// `AI_RUNNER` and the worktree triple through `get`. An empty
+    /// `AI_SCRIPT_DIR` counts as unset; a missing `HOME` is `/`.
     pub fn from_vars(
         get: &dyn Fn(&str) -> Option<OsString>,
         script: &str,
@@ -33,16 +42,16 @@ impl LegacyEnv {
             .ok_or_else(|| {
                 format!("ai: legacy:{script} must be run through its shim (AI_SCRIPT_DIR unset)")
             })?;
-        let home = get("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
         Ok(LegacyEnv {
             script_dir,
-            home,
+            home: crate::env::home_or_root(get),
             tasks_env: get("TASKS_DIR"),
             path: get("PATH"),
             tmp_env: get("TMPDIR"),
+            ai_runner_env: get("AI_RUNNER"),
+            worktree_env: get("AI_WORKTREE"),
+            main_workdir_env: get("AI_MAIN_WORKDIR"),
+            container_path_env: get("AI_CONTAINER_PATH"),
         })
     }
 
@@ -53,15 +62,39 @@ impl LegacyEnv {
     /// Config beside the shim, providers beside the shim, the tree from
     /// `TASKS_DIR`, else the config's `tasks_dir`, else `<home>/tasks`.
     pub fn ctx(&self) -> Ctx {
-        let cfg = Config::load_with_home(&self.script_dir.join("config"), &self.home);
-        let tree = Tree::new(tasks_dir_from(self.tasks_env.clone(), &cfg, &self.home));
-        Ctx {
-            tree,
-            cfg,
-            providers_dir: Some(self.script_dir.join("providers")),
-            home: self.home.clone(),
-            cli_path: self.path.clone(),
-        }
+        crate::env::ctx(
+            &self.script_dir.join("config"),
+            Some(self.script_dir.join("providers")),
+            &self.home,
+            self.tasks_env.clone(),
+            self.path.clone(),
+        )
+    }
+
+    /// `$AI_RUNNER` (lossy); `None` when unset or empty, as `${AI_RUNNER:-}`
+    /// tests it.
+    pub fn ai_runner(&self) -> Option<String> {
+        self.ai_runner_env
+            .as_ref()
+            .filter(|v| !v.is_empty())
+            .map(|v| v.to_string_lossy().into_owned())
+    }
+
+    /// The worktree `ai-eval` grades in: `None` when `AI_WORKTREE` is unset
+    /// or empty (`${AI_WORKTREE:-}`). An unset `AI_MAIN_WORKDIR` or
+    /// `AI_CONTAINER_PATH` is empty, which core refuses or ignores as bash
+    /// does.
+    pub fn worktree_inputs(&self) -> Option<WorktreeInputs> {
+        let worktree = self.worktree_env.as_ref().filter(|v| !v.is_empty())?;
+        Some(WorktreeInputs {
+            worktree: PathBuf::from(worktree),
+            main_workdir: PathBuf::from(self.main_workdir_env.clone().unwrap_or_default()),
+            container_path: self
+                .container_path_env
+                .as_ref()
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        })
     }
 
     pub fn default_agents_root(&self) -> PathBuf {
@@ -120,74 +153,6 @@ pub fn absolute(path: &Path) -> PathBuf {
 /// checks the effective ones; they differ only under setuid.
 pub(crate) fn is_executable(path: &Path) -> bool {
     rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
-}
-
-/// What a native command (`agent:ask`, …) reads: the layout under
-/// `~/.config/ai-utils`, not a shim's directory.
-#[derive(Debug, Clone)]
-pub struct NativeEnv {
-    pub home: PathBuf,
-    /// `AI_UTILS_CONFIG`: the config file in place of the default.
-    pub config_env: Option<OsString>,
-    pub tasks_env: Option<OsString>,
-    pub path: Option<OsString>,
-}
-
-impl NativeEnv {
-    /// Reads `HOME`, `AI_UTILS_CONFIG`, `TASKS_DIR` and `PATH` through
-    /// `get`. A missing `HOME` is `/`.
-    pub fn from_vars(get: &dyn Fn(&str) -> Option<OsString>) -> NativeEnv {
-        NativeEnv {
-            home: get("HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/")),
-            config_env: get("AI_UTILS_CONFIG"),
-            tasks_env: get("TASKS_DIR"),
-            path: get("PATH"),
-        }
-    }
-
-    pub fn from_process() -> NativeEnv {
-        Self::from_vars(&|k| std::env::var_os(k))
-    }
-
-    /// `$AI_UTILS_CONFIG`, else `~/.config/ai-utils/config`; the providers
-    /// as core resolves them (`providers_dir` key, else
-    /// `~/.config/ai-utils/providers`); the tree as for the legacy layout.
-    pub fn ctx(&self) -> Ctx {
-        let cfg = Config::load_with_home(
-            &config_path_from(self.config_env.clone(), &self.home),
-            &self.home,
-        );
-        let tree = Tree::new(tasks_dir_from(self.tasks_env.clone(), &cfg, &self.home));
-        Ctx {
-            tree,
-            cfg,
-            providers_dir: None,
-            home: self.home.clone(),
-            cli_path: self.path.clone(),
-        }
-    }
-
-    /// `~/.config/ai-utils/agents`: the agents root when `agents_root` is
-    /// unset.
-    pub fn default_agents_root(&self) -> PathBuf {
-        self.home.join(".config/ai-utils/agents")
-    }
-}
-
-/// `HOME` when it is an absolute path, else `None`: the home under which
-/// boot may create `~/.config/ai-utils`. An empty or relative `HOME` would
-/// put it in the caller's cwd.
-pub fn home_from_vars(get: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    get("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-}
-
-pub fn home_from_process() -> Option<PathBuf> {
-    home_from_vars(&|k| std::env::var_os(k))
 }
 
 /// `epoch` in the local zone, with the offset in force at that instant.

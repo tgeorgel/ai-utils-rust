@@ -9,8 +9,9 @@ use ai_core::ask::{AskArgs, AskDeps, USAGE, run};
 use ai_core::ctx::Ctx;
 use laravel::console::command;
 
+use crate::env::NativeEnv;
 use crate::legacy::io::{finish, read_stdin, stderr_is_tty, stdin_is_tty};
-use crate::legacy::{LegacyEnv, NativeEnv, local_time, now};
+use crate::legacy::{LegacyEnv, local_time, now};
 
 /// One `ai-ask` invocation, as bash's argument loop leaves it.
 #[derive(Debug, Clone, PartialEq, Eq)]

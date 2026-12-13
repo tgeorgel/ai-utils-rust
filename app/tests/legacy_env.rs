@@ -5,7 +5,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
-use ai_app::legacy::{LegacyEnv, home_from_vars, local_time};
+use ai_app::env::home_from_vars;
+use ai_app::legacy::{LegacyEnv, local_time};
 
 fn env_from(vars: &[(&str, &Path)]) -> impl Fn(&str) -> Option<OsString> + use<> {
     let map: HashMap<String, OsString> = vars

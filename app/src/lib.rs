@@ -1,4 +1,5 @@
 pub mod console;
+pub mod env;
 pub mod legacy;
 pub mod run;
 
@@ -23,7 +24,7 @@ pub fn ensure_config_dir(home: &Path) -> io::Result<PathBuf> {
 /// `.env`, and an empty framework env: the caller's shell (`APP_*`, `LOG_*`,
 /// `CACHE_*`, …) must not change a command's status or output, as bash's
 /// scripts ignore those variables. Commands read what they need through
-/// `legacy`.
+/// `env` and `legacy`.
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .replace_env(Env::default())
