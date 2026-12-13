@@ -5,5 +5,20 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
+
+# The bash tests and lib.sh need GNU tools (date -d, find -printf, GNU sed and
+# awk). Put the Homebrew GNU tool directories that exist first on PATH, and
+# name the missing ones. Nothing is installed.
+if command -v brew >/dev/null; then
+  prefix="$(brew --prefix)"
+  missing=()
+  for pkg in coreutils findutils gnu-sed gawk grep; do
+    dir="$prefix/opt/$pkg/libexec/gnubin"
+    if [ -d "$dir" ]; then PATH="$dir:$PATH"; else missing+=("$pkg"); fi
+  done
+  export PATH
+  [ "${#missing[@]}" -eq 0 ] \
+    || echo "parity: no Homebrew GNU tools for: ${missing[*]} (the bash tests need them)" >&2
+fi
 cargo build -p ai-app
 exec tests/parity/run --ai "${CARGO_TARGET_DIR:-$repo/target}/debug/ai" "$@"
