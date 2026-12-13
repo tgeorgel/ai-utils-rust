@@ -121,6 +121,19 @@ impl NativeEnv {
     }
 }
 
+/// `HOME` when it is an absolute path, else `None`: the home under which
+/// boot may create `~/.config/ai-utils`. An empty or relative `HOME` would
+/// put it in the caller's cwd.
+pub fn home_from_vars(get: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    get("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+}
+
+pub fn home_from_process() -> Option<PathBuf> {
+    home_from_vars(&|k| std::env::var_os(k))
+}
+
 /// `epoch` in the local zone, with the offset in force at that instant.
 pub fn local_time(epoch: i64) -> DateTime<FixedOffset> {
     let utc = chrono::DateTime::from_timestamp(epoch, 0).unwrap_or_default();

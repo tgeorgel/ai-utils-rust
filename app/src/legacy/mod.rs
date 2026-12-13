@@ -3,4 +3,4 @@
 mod env;
 pub mod io;
 
-pub use env::{LegacyEnv, NativeEnv, local_time, now};
+pub use env::{LegacyEnv, NativeEnv, home_from_process, home_from_vars, local_time, now};

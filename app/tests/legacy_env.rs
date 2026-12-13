@@ -5,7 +5,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
 
-use ai_app::legacy::{LegacyEnv, local_time};
+use ai_app::legacy::{LegacyEnv, home_from_vars, local_time};
 
 fn env_from(vars: &[(&str, &Path)]) -> impl Fn(&str) -> Option<OsString> + use<> {
     let map: HashMap<String, OsString> = vars
@@ -136,4 +136,20 @@ fn local_time_is_dst_correct() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+}
+
+/// Boot's home: `HOME` only when absolute; unset, empty or relative is none.
+#[test]
+fn home_from_vars_wants_absolute() {
+    let abs = Path::new("/h");
+    assert_eq!(
+        home_from_vars(&env_from(&[("HOME", abs)])),
+        Some(abs.to_path_buf())
+    );
+    assert_eq!(home_from_vars(&env_from(&[])), None);
+    assert_eq!(home_from_vars(&env_from(&[("HOME", Path::new(""))])), None);
+    assert_eq!(
+        home_from_vars(&env_from(&[("HOME", Path::new("rel"))])),
+        None
+    );
 }

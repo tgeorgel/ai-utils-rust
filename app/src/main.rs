@@ -1,9 +1,8 @@
-use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    if let Some(home) = std::env::var_os("HOME") {
-        let _ = ai_app::ensure_config_dir(Path::new(&home));
+    if let Some(home) = ai_app::legacy::home_from_process() {
+        let _ = ai_app::ensure_config_dir(&home);
     }
     ai_app::configure().run()
 }

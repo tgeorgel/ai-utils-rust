@@ -103,3 +103,65 @@ fn list_names_ask_commands() {
     assert!(stdout.contains("legacy:ai-ask"), "{stdout}");
     assert!(stdout.contains("agent:ask"), "{stdout}");
 }
+
+/// Variables the framework's config would read, each set to a value that
+/// either breaks its boot or adds log lines on stderr. The caller's shell
+/// must not configure `ai`.
+const FRAMEWORK_VARS: [(&str, &str); 5] = [
+    ("LOG_LEVEL", "debug"),
+    ("LOG_LEVEL", "bogus"),
+    ("CACHE_STORE", "file"),
+    ("SESSION_LIFETIME", "x"),
+    ("APP_DEBUG", "maybe"),
+];
+
+#[test]
+fn boot_ignores_framework_vars() {
+    let home = tempfile::tempdir().unwrap();
+    let tasks = tempfile::tempdir().unwrap();
+    let clean = ai(home.path(), tasks.path()).arg("list").output().unwrap();
+    assert_eq!(clean.status.code(), Some(0), "{clean:?}");
+
+    let mut wrong = Vec::new();
+    for (key, value) in FRAMEWORK_VARS {
+        let out = ai(home.path(), tasks.path())
+            .arg("list")
+            .env(key, value)
+            .output()
+            .unwrap();
+        if out.status.code() != Some(0) || !out.stderr.is_empty() || out.stdout != clean.stdout {
+            wrong.push(format!(
+                "{key}={value}: status {:?}, stderr {:?}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `ai` started with `HOME` set to `home`, in an empty scratch cwd.
+fn boot_in_scratch_cwd(home: &str) -> (tempfile::TempDir, std::process::Output) {
+    let cwd = tempfile::tempdir().unwrap();
+    let tasks = tempfile::tempdir().unwrap();
+    let mut command = ai(cwd.path(), tasks.path());
+    command.env("HOME", home).arg("list");
+    let out = command.output().unwrap();
+    (cwd, out)
+}
+
+/// An empty `HOME` creates nothing, least of all `./.config` in the cwd.
+#[test]
+fn boot_with_empty_home_creates_nothing() {
+    let (cwd, out) = boot_in_scratch_cwd("");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(tree(cwd.path()), Vec::<PathBuf>::new());
+}
+
+/// A relative `HOME` creates nothing, least of all `./rel/.config` in the cwd.
+#[test]
+fn boot_with_relative_home_creates_nothing() {
+    let (cwd, out) = boot_in_scratch_cwd("rel");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(tree(cwd.path()), Vec::<PathBuf>::new());
+}

@@ -18,21 +18,15 @@ pub fn ensure_config_dir(home: &Path) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// The application: console commands only. No routes, no database, and no
-/// `.env`: the environment is the process's own, never a file in the cwd.
+/// The application: console commands only. No routes, no database, no
+/// `.env`, and an empty framework env: the caller's shell (`APP_*`, `LOG_*`,
+/// `CACHE_*`, …) must not change a command's status or output, as bash's
+/// scripts ignore those variables. Commands read what they need through
+/// `legacy`.
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
-        .replace_env(process_env())
+        .replace_env(Env::default())
         .with_commands(|commands, _| {
             commands.discover(env!("CARGO_CRATE_NAME"));
         })
-}
-
-/// The process's environment alone. The framework's default also reads
-/// `./.env`, and these commands run in the caller's directories. Variables
-/// that are not UTF-8 are skipped, as the framework skips them.
-fn process_env() -> Env {
-    std::env::vars_os()
-        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .collect()
 }

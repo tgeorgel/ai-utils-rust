@@ -357,6 +357,35 @@ fn ask_lists_agents_through_shim() {
     }
 }
 
+/// The caller's shell does not configure `ai`: with any of these framework
+/// variables set, the shim still prints bash's listing, exits 0 and writes
+/// nothing on stderr, as bash `ai-ask`, which ignores them all.
+#[test]
+fn shim_ignores_framework_vars() {
+    let s = Scratch::new();
+    let mut wrong = Vec::new();
+    for (key, value) in [
+        ("LOG_LEVEL", "debug"),
+        ("LOG_LEVEL", "bogus"),
+        ("CACHE_STORE", "file"),
+        ("SESSION_LIFETIME", "x"),
+        ("APP_DEBUG", "maybe"),
+    ] {
+        let out = output(s.shim(&[]).env(key, value));
+        if out.status.code() != Some(0)
+            || !out.stderr.is_empty()
+            || text(&out.stdout) != s.listing()
+        {
+            wrong.push(format!(
+                "{key}={value}: status {:?}, stderr {:?}",
+                out.status.code(),
+                text(&out.stderr)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Without the shim, `legacy:ai-ask` refuses: it has no script directory.
 #[test]
 fn legacy_ask_without_shim_refuses() {
