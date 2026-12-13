@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use ai_core::config::{Config, tasks_dir_from};
+use ai_core::config::{Config, config_path_from, tasks_dir_from};
 use ai_core::ctx::Ctx;
 use ai_core::tree::Tree;
 use chrono::{DateTime, FixedOffset, Local};
@@ -63,6 +63,61 @@ impl LegacyEnv {
 
     pub fn default_agents_root(&self) -> PathBuf {
         self.script_dir.join("agents")
+    }
+}
+
+/// What a native command (`agent:ask`, …) reads: the layout under
+/// `~/.config/ai-utils`, not a shim's directory.
+#[derive(Debug, Clone)]
+pub struct NativeEnv {
+    pub home: PathBuf,
+    /// `AI_UTILS_CONFIG`: the config file in place of the default.
+    pub config_env: Option<OsString>,
+    pub tasks_env: Option<OsString>,
+    pub path: Option<OsString>,
+}
+
+impl NativeEnv {
+    /// Reads `HOME`, `AI_UTILS_CONFIG`, `TASKS_DIR` and `PATH` through
+    /// `get`. A missing `HOME` is `/`.
+    pub fn from_vars(get: &dyn Fn(&str) -> Option<OsString>) -> NativeEnv {
+        NativeEnv {
+            home: get("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/")),
+            config_env: get("AI_UTILS_CONFIG"),
+            tasks_env: get("TASKS_DIR"),
+            path: get("PATH"),
+        }
+    }
+
+    pub fn from_process() -> NativeEnv {
+        Self::from_vars(&|k| std::env::var_os(k))
+    }
+
+    /// `$AI_UTILS_CONFIG`, else `~/.config/ai-utils/config`; the providers
+    /// as core resolves them (`providers_dir` key, else
+    /// `~/.config/ai-utils/providers`); the tree as for the legacy layout.
+    pub fn ctx(&self) -> Ctx {
+        let cfg = Config::load_with_home(
+            &config_path_from(self.config_env.clone(), &self.home),
+            &self.home,
+        );
+        let tree = Tree::new(tasks_dir_from(self.tasks_env.clone(), &cfg, &self.home));
+        Ctx {
+            tree,
+            cfg,
+            providers_dir: None,
+            home: self.home.clone(),
+            cli_path: self.path.clone(),
+        }
+    }
+
+    /// `~/.config/ai-utils/agents`: the agents root when `agents_root` is
+    /// unset.
+    pub fn default_agents_root(&self) -> PathBuf {
+        self.home.join(".config/ai-utils/agents")
     }
 }
 

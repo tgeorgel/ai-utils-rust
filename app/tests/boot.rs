@@ -93,7 +93,6 @@ fn boot_ignores_dotenv_in_cwd() {
 }
 
 #[test]
-#[ignore = "Task 4"]
 fn list_names_ask_commands() {
     let home = tempfile::tempdir().unwrap();
     let tasks = tempfile::tempdir().unwrap();
