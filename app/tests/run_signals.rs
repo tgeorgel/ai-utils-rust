@@ -106,7 +106,17 @@ impl Run {
     }
 
     fn start_line(state: &Path, extra: &[&str], line: &str, with_timeout: bool) -> Run {
-        let mut child = Command::new(example())
+        Run::spawn(Command::new(example()), state, extra, line, with_timeout)
+    }
+
+    fn spawn(
+        mut command: Command,
+        state: &Path,
+        extra: &[&str],
+        line: &str,
+        with_timeout: bool,
+    ) -> Run {
+        let mut child = command
             .arg(state)
             .args(extra)
             .args(["--line", line])
@@ -354,4 +364,34 @@ fn checkpoint_stops_the_main_thread() {
         "the main thread went on past checkpoint()"
     );
     assert!(!state.exists(), "state kept");
+}
+
+/// Under `nohup` SIGHUP arrives ignored; the guard leaves it so, as bash
+/// cannot trap an ignored signal: HUP does nothing, TERM still works.
+#[test]
+fn inherited_ignored_hup_stays_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("t.state");
+    std::fs::write(&state, "1\n").unwrap();
+    let mut command = Command::new(example());
+    // SAFETY: `signal(2)` is async-signal-safe and touches no parent memory.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let with_timeout = has_timeout();
+    let line = if with_timeout { AGENT_LINE } else { PLAIN_LINE };
+    let mut run = Run::spawn(command, &state, &[], line, with_timeout);
+
+    kill_process(run.pid(), Signal::HUP).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(run.child.try_wait().unwrap().is_none(), "HUP killed it");
+    assert!(state.exists(), "HUP removed the state");
+
+    kill_process(run.pid(), Signal::TERM).unwrap();
+    let status = run.wait(Instant::now() + Duration::from_secs(5));
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{status:?}");
+    assert!(!state.exists(), "TERM kept the state");
 }

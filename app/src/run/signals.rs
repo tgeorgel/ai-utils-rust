@@ -32,6 +32,10 @@
 //! [`checkpoint`], called by the run after each child wait, parks the caller
 //! for good once it is set: the run never reaches its requeue or `DONE.md`.
 //!
+//! A signal ignored when the guard is first installed (SIGHUP under
+//! `nohup`) is left ignored, as bash, which cannot trap an inherited
+//! ignored signal in a non-interactive shell.
+//!
 //! Descendants in another session than this process's (a `setsid` proposal,
 //! a tmux server) are left alone, with their own descendants: they are
 //! meant to outlive the run.
@@ -73,20 +77,37 @@ pub fn install_run_guard(state_file: PathBuf) -> RunGuard {
     #[cfg(target_os = "linux")]
     let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
     WATCHER.get_or_init(|| {
-        for sig in [SIGHUP, SIGTERM] {
+        // A signal this process started with ignored (SIGHUP under `nohup`)
+        // stays ignored, as bash cannot trap one.
+        let handled: Vec<i32> = [SIGHUP, SIGTERM]
+            .into_iter()
+            .filter(|&sig| !ignored(sig))
+            .collect();
+        for &sig in &handled {
             // SAFETY: an atomic store is async-signal-safe.
             unsafe {
                 signal_hook::low_level::register(sig, || STOPPING.store(true, Ordering::SeqCst))
             }
             .expect("SIGHUP and SIGTERM can be handled");
         }
-        let signals = Signals::new([SIGHUP, SIGTERM]).expect("SIGHUP and SIGTERM can be handled");
+        let signals = Signals::new(&handled).expect("SIGHUP and SIGTERM can be handled");
         std::thread::Builder::new()
             .name("run-guard".into())
             .spawn(move || watch(signals))
             .expect("spawn the run guard thread");
     });
     RunGuard { state_file }
+}
+
+/// Whether `sig`'s disposition is SIG_IGN, read by `sigaction` with a null
+/// new action.
+fn ignored(sig: i32) -> bool {
+    // SAFETY: zeroed is a valid `sigaction`; a null `act` only reads the
+    // current disposition into `old`.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    }
 }
 
 /// Parks the calling thread for good when SIGHUP or SIGTERM has been
