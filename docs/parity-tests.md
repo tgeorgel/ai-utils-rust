@@ -16,12 +16,12 @@ run only with `AIU_BASHREF=1` (`scripts/test-linux` sets it).
 
 | File | Tag | Subject | Owner |
 |---|---|---|---|
-| `test_task_picker.py` | black-box | `ai-task` picker, claim, cooldowns, preconditions, dry run | 1b-1 |
+| `test_task_picker.py` | black-box | `ai-task` picker, claim, cooldowns, preconditions, dry run | 1b-1; 1c-2: green against the shims (`shims/ai-task`, a parity gate in `tests/parity/gates.txt`) |
 | `test_dependency_locations.py` | white-box | sources `lib.sh`, calls `blocked_inbox_tasks` | 1b-1 |
-| `test_propose_launch.sh` | black-box | `ai-task` launching a detached `ai-propose` after grading | 1c (black-box against the shims; its `9>&-` property is the close-on-exec guarantee of the production `ProposalLauncher`, pinned by a 1c test) |
+| `test_propose_launch.sh` | black-box | `ai-task` launching a detached `ai-propose` after grading | 1c (black-box against the shims; its `9>&-` property is the close-on-exec guarantee of the production `ProposalLauncher`, pinned by a 1c test); 1c-2: green against the shims (`shims/ai-task`, `shims/ai-eval`, a parity gate) |
 | `test_propose.sh` | black-box | `ai-propose` | 1b-6 (done; per-group owners below); the file itself runs against the shims in 1c |
-| `test_codex.py` | mixed | white-box: codex provider functions through `lib.sh`; black-box: `ai-eval` | 1b-7 (done; per-method owners below), on the compiled `codex`; the file itself runs against the shims in 1c |
-| `test_claude_auth.sh` | white-box | sources `providers/claude.sh`, calls `ai_is_auth_failure` | 1b-7 (done): its four checks on the compiled `claude`, `providers::test_claude_auth_ported`; the auth corpus against `claude.sh` in `provider_claude_diff`; the file itself runs against the shims in 1c |
+| `test_codex.py` | mixed | white-box: codex provider functions through `lib.sh`; black-box: `ai-eval` | 1b-7 (done; per-method owners below), on the compiled `codex`; 1c-2: green against the shims (its `ai-eval` half through `shims/ai-eval`; a parity gate) |
+| `test_claude_auth.sh` | white-box | sources `providers/claude.sh`, calls `ai_is_auth_failure` | 1b-7 (done): its four checks on the compiled `claude`, `providers::test_claude_auth_ported`; the auth corpus against `claude.sh` in `provider_claude_diff`. The file stays bash-only, as the roadmap says: it sources `providers/claude.sh`, which no shim replaces, so it runs on the bash provider in the parity tree and is not a parity gate |
 | `test_worktree.sh` | white-box | sources `lib.sh`, worktree helpers | 1b-3 (done; per-case owners below) |
 | `test_brief_criteria.py` | mixed | white-box: cuts `brief_criteria_issues` from `ai-brief`; black-box: `ai-brief --run` | 1b-4 (done; per-test owners below); the file itself runs against the shims in 1c |
 | `test_criteria_lint.sh` | white-box | cuts `lint_task_criteria` from `ai-brief` | 1b-4 (done; per-block owners below) |

@@ -1,1 +1,3 @@
 ai-ask
+ai-task
+ai-eval

@@ -10,7 +10,9 @@
 # to stderr. Exits 0 only when every file passes, a test file of unknown kind
 # counts as a failure, and every file of gates.txt must have run; exits 2 when
 # no test file ran at all. Never writes under reference/: the copy lives in a
-# fresh `mktemp -d`.
+# fresh `mktemp -d`. Each file runs with no AI_* or NO_COLOR variable from the
+# caller, its own HOME and TASKS_DIR, and in its own process group, which is
+# killed when the file ends or times out.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,7 +49,7 @@ cp -R "$ref/." "$tree/"
 rm -rf "$tree/.git"
 find "$tree" -name __pycache__ -type d -prune -exec rm -rf {} +
 
-while IFS= read -r script; do
+while IFS= read -r script || [ -n "$script" ]; do
   [ -n "$script" ] || continue
   [ -f "$repo/shims/$script" ] || { echo "parity: no shim for $script" >&2; exit 2; }
   cp "$repo/shims/$script" "$tree/$script"
@@ -79,8 +81,23 @@ for test in "$tree"/tests/test_*; do
   esac
   ran+=("$name")
   ok=1
-  ( cd "$tree" && HOME="$run/home" TASKS_DIR="$run/tasks" "$to" 300 "${cmd[@]}" ) \
-    </dev/null >"$log" 2>&1 || ok=0
+  # Each file runs in its own process group (`set -m` gives a background job
+  # one; `timeout` keeps it), with no AI_* or NO_COLOR from the caller and
+  # its own HOME and TASKS_DIR. When the file ends or times out, whatever it
+  # left in that group is killed.
+  set -m
+  (
+    cd "$tree"
+    for var in $(compgen -e); do
+      case "$var" in AI_*|NO_COLOR) unset "$var" ;; esac
+    done
+    export HOME="$run/home" TASKS_DIR="$run/tasks"
+    exec "$to" 300 "${cmd[@]}"
+  ) </dev/null >"$log" 2>&1 &
+  pid=$!
+  set +m
+  wait "$pid" || ok=0
+  kill -KILL -- "-$pid" 2>/dev/null || true
   # A Python file that ran no test is no pass.
   if [ "$ok" = 1 ] && [ "${name##*.}" = py ] && ! grep -Eq '^Ran [1-9][0-9]* tests? in ' "$log"; then
     ok=0
@@ -96,7 +113,7 @@ done
 shopt -u nullglob
 
 [ "${#ran[@]}" -gt 0 ] || { echo "parity: no test file ran under $tree/tests" >&2; exit 2; }
-while IFS= read -r gate; do
+while IFS= read -r gate || [ -n "$gate" ]; do
   [ -n "$gate" ] || continue
   printf '%s\n' "${ran[@]}" | grep -qxF "$gate" || { echo "parity: gate $gate did not run" >&2; status=1; }
 done < "$here/gates.txt"
