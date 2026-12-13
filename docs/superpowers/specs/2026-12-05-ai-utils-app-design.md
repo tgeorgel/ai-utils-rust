@@ -209,9 +209,16 @@ server otherwise (`#[command("name")]`, clap arguments, `u8` exit codes,
 | `dtask` / `dtask -w` | `ai status` / `ai status --watch` | yes |
 | `init` | `ai init` | yes (`ai-init`) |
 
-Each shim is one line, `exec ai legacy:<script> -- "$@"`. A `legacy:*`
-command per script takes the raw arguments after `--` and parses the old
-flags by hand: the framework reserves `-n`, `-q` and `-v`, so clap cannot
+Each shim is one line after its shebang (`shims/ai-ask` is the model):
+
+```sh
+AI_SCRIPT_DIR="$(dirname "$(realpath "$0")")" exec ai legacy:<script> -- "$@"
+```
+
+The shim passes its own realpath'd directory, so the legacy layout
+(`config`, `providers`, `agents`) is the shim's directory, as bash's is the
+script's; `ai` is found on `PATH`. A `legacy:*` command per script takes
+the raw arguments after `--` and parses the old flags by hand: the framework reserves `-n`, `-q` and `-v`, so clap cannot
 own them (spike, Task 1). Output text of the
 read-only views (`dtask`, `ai-agent`) stays byte-identical where the bash
 tests compare it.

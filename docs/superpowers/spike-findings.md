@@ -30,6 +30,7 @@ Exit-code overlap to plan for in 1c: the framework itself exits **1** when a com
 each `legacy:*` command taking the raw argument vector and parsing the old
 flags itself (clap cannot own `-n`). Dashed names would also allow
 `ai ai-task -- "$@"`, but `legacy:` keeps them grouped in `list`.
+(1c-1: the final shim also sets `AI_SCRIPT_DIR`; it is `shims/ai-ask`, see spec §5.1.)
 
 ## Running outside the app directory (Task 2)
 
@@ -136,7 +137,7 @@ again with the beacon build, not investigated.
 | Spec | Verdict |
 |---|---|
 | §5.1 commands, `u8` exit codes, stdout/stderr split | **holds** (macOS + Linux) |
-| §5.1 shims | **adjust**: `legacy:<script>` commands take the raw argument vector after `--` and parse the old flags themselves; the shim is `exec ai legacy:<script> -- "$@"`. Clap cannot own `-n`/`-q`/`-v` (reserved by the framework; declaring one breaks every command) |
+| §5.1 shims | **adjust**: `legacy:<script>` commands take the raw argument vector after `--` and parse the old flags themselves; the shim is `exec ai legacy:<script> -- "$@"` (1c-1: the final shim also sets `AI_SCRIPT_DIR`; see `shims/ai-ask`). Clap cannot own `-n`/`-q`/`-v` (reserved by the framework; declaring one breaks every command) |
 | §5.1 start time | **holds**: 6.4 ms (macOS), ≤ 13.5 ms (Linux in Docker) |
 | §5.1 no-DB boot / "DB created on first run" | **adjust**: the binary must create `~/.config/ai-utils/` itself (`mode=rwc` won't make the folder) and run migrations on boot, or keep sessions/cache off the DB (`cookie` session driver). Until then a fresh install serves 500s |
 | §5.1 running from cron/launchd/Tauri | **adjust**: `APP_BASE_PATH` does not load `.env`; `main` must chdir to the base (absolutising file arguments first) or the app must take every setting from the environment. Needs `.env`, `public/`, `resources/views/` beside it |
