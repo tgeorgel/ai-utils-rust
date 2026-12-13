@@ -7,8 +7,10 @@
 #
 # PATH defaults to the `ai` found on PATH. Prints one line per test file,
 # `<file> ok|FAIL (gate)|FAIL`, on stdout; the output of a failing file goes
-# to stderr. Exits 0 only when every file passes. Never writes under
-# reference/: the copy lives in a fresh `mktemp -d`.
+# to stderr. Exits 0 only when every file passes, a test file of unknown kind
+# counts as a failure, and every file of gates.txt must have run; exits 2 when
+# no test file ran at all. Never writes under reference/: the copy lives in a
+# fresh `mktemp -d`.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,6 +62,8 @@ unset AI_SCRIPT_DIR
 export PATH="$scratch/bin:$PATH"
 
 status=0
+ran=()
+shopt -s nullglob
 for test in "$tree"/tests/test_*; do
   name="$(basename "$test")"
   run="$scratch/run-$name"
@@ -70,8 +74,10 @@ for test in "$tree"/tests/test_*; do
     # it puts tests/ on sys.path, which -I leaves out.
     *.py) cmd=(python3 -I -m unittest discover -s "$tree/tests" -t "$tree/tests" -p "$name") ;;
     *.sh) cmd=(bash "$test") ;;
-    *) continue ;;
+    *) echo "$name FAIL (unknown test kind)"; echo "parity: unknown test kind $name" >&2
+       status=1; continue ;;
   esac
+  ran+=("$name")
   ok=1
   ( cd "$tree" && HOME="$run/home" TASKS_DIR="$run/tasks" "$to" 300 "${cmd[@]}" ) \
     </dev/null >"$log" 2>&1 || ok=0
@@ -87,4 +93,11 @@ for test in "$tree"/tests/test_*; do
     sed "s/^/  $name: /" "$log" >&2
   fi
 done
+shopt -u nullglob
+
+[ "${#ran[@]}" -gt 0 ] || { echo "parity: no test file ran under $tree/tests" >&2; exit 2; }
+while IFS= read -r gate; do
+  [ -n "$gate" ] || continue
+  printf '%s\n' "${ran[@]}" | grep -qxF "$gate" || { echo "parity: gate $gate did not run" >&2; status=1; }
+done < "$here/gates.txt"
 exit "$status"
