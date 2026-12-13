@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Build `ai` and run the bash tests of reference/ai-utils on a copy of the
+# bash tree where the ported scripts are shims (tests/parity/run).
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo"
+cargo build -p ai-app
+exec tests/parity/run --ai "${CARGO_TARGET_DIR:-$repo/target}/debug/ai" "$@"

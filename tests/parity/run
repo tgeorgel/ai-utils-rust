@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Run the bash test files of reference/ai-utils, unchanged, against a copy of
+# the bash tree in which every script of ported.txt is replaced by its shim
+# (shims/<script>), which execs the Rust `ai` binary.
+#
+#   tests/parity/run [--ai PATH]
+#
+# PATH defaults to the `ai` found on PATH. Prints one line per test file,
+# `<file> ok|FAIL (gate)|FAIL`, on stdout; the output of a failing file goes
+# to stderr. Exits 0 only when every file passes. Never writes under
+# reference/: the copy lives in a fresh `mktemp -d`.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+ref="$repo/reference/ai-utils"
+
+usage() { echo "usage: tests/parity/run [--ai PATH]" >&2; exit 2; }
+ai=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ai) [ "$#" -ge 2 ] || usage; ai="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[ -n "$ai" ] || ai="$(command -v ai)" || { echo "parity: no ai on PATH; pass --ai" >&2; exit 2; }
+[ -x "$ai" ] || { echo "parity: $ai is not executable" >&2; exit 2; }
+ai="$(cd "$(dirname "$ai")" && pwd)/$(basename "$ai")"
+
+if command -v timeout >/dev/null; then to=timeout
+elif command -v gtimeout >/dev/null; then to=gtimeout
+else echo "parity: timeout (coreutils) required" >&2; exit 2
+fi
+command -v python3 >/dev/null || { echo "parity: python3 required" >&2; exit 2; }
+[ -f "$ref/ai-ask" ] || { echo "parity: $ref is empty (git submodule update --init)" >&2; exit 2; }
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+# The bash tree, without its .git gitfile (test_worktree.sh fails beside one)
+# and without bytecode caches.
+tree="$scratch/ai-utils"
+mkdir "$tree"
+cp -R "$ref/." "$tree/"
+rm -rf "$tree/.git"
+find "$tree" -name __pycache__ -type d -prune -exec rm -rf {} +
+
+while IFS= read -r script; do
+  [ -n "$script" ] || continue
+  [ -f "$repo/shims/$script" ] || { echo "parity: no shim for $script" >&2; exit 2; }
+  cp "$repo/shims/$script" "$tree/$script"
+  chmod 755 "$tree/$script"
+done < "$here/ported.txt"
+
+# Only `ai` is added to PATH, ahead of everything else.
+mkdir "$scratch/bin"
+cp "$ai" "$scratch/bin/ai"
+
+unset AI_SCRIPT_DIR
+export PATH="$scratch/bin:$PATH"
+
+status=0
+for test in "$tree"/tests/test_*; do
+  name="$(basename "$test")"
+  run="$scratch/run-$name"
+  mkdir -p "$run/home" "$run/tasks"
+  log="$run/log"
+  case "$name" in
+    # unittest discovery runs every file, with or without a __main__ block;
+    # it puts tests/ on sys.path, which -I leaves out.
+    *.py) cmd=(python3 -I -m unittest discover -s "$tree/tests" -t "$tree/tests" -p "$name") ;;
+    *.sh) cmd=(bash "$test") ;;
+    *) continue ;;
+  esac
+  ok=1
+  ( cd "$tree" && HOME="$run/home" TASKS_DIR="$run/tasks" "$to" 300 "${cmd[@]}" ) \
+    </dev/null >"$log" 2>&1 || ok=0
+  # A Python file that ran no test is no pass.
+  if [ "$ok" = 1 ] && [ "${name##*.}" = py ] && ! grep -Eq '^Ran [1-9][0-9]* tests? in ' "$log"; then
+    ok=0
+  fi
+  if [ "$ok" = 1 ]; then
+    echo "$name ok"
+  else
+    status=1
+    if grep -qxF "$name" "$here/gates.txt"; then echo "$name FAIL (gate)"; else echo "$name FAIL"; fi
+    sed "s/^/  $name: /" "$log" >&2
+  fi
+done
+exit "$status"

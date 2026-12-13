@@ -1,7 +1,7 @@
 //! `legacy:ai-ask` (through its shim) and `agent:ask`.
 //!
 //! Every run has a scratch `HOME` and `TASKS_DIR`. The shim is the one-line
-//! script Task 5 commits, written to a scratch directory beside a `config`;
+//! `shims/ai-ask`, copied to a scratch directory beside a `config`;
 //! the built `ai` is found on `PATH`. Under `AIU_BASHREF=1`, a copy of
 //! `reference/ai-utils/ai-ask` and `lib.sh` runs on the same tree and every
 //! row is compared with it as bytes (status, stdout, stderr).
@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use ai_app::console::ask::{LegacyAsk, parse_legacy_ask};
 use ai_core::ask::USAGE;
 
-const SHIM: &str = "#!/bin/sh\nAI_SCRIPT_DIR=\"$(dirname \"$(realpath \"$0\")\")\" exec ai legacy:ai-ask -- \"$@\"\n";
+/// The committed shim, so these tests cannot drift from it.
+const SHIM: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../shims/ai-ask"));
 
 fn bashref() -> bool {
     std::env::var("AIU_BASHREF").is_ok_and(|v| v == "1")

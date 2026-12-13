@@ -96,7 +96,8 @@ fn legacy_env_follows_symlinked_shim() {
     for p in [&real, &bin, &copy, &fake] {
         fs::create_dir_all(p).unwrap();
     }
-    let shim = "#!/bin/sh\nAI_SCRIPT_DIR=\"$(dirname \"$(realpath \"$0\")\")\" exec ai legacy:ai-ask -- \"$@\"\n";
+    // The committed shim, so this test cannot drift from it.
+    let shim = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../shims/ai-ask"));
     for dir in [&real, &copy] {
         let f = dir.join("ai-ask");
         fs::write(&f, shim).unwrap();
