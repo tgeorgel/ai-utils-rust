@@ -196,6 +196,31 @@ fn alive(pid: i32) -> bool {
     exists
 }
 
+/// The detached run `pid`, taken down when dropped if still alive: SIGTERM
+/// (the run guard takes the run's own children down with it), a bounded
+/// wait, then SIGKILL. Declared after the scratch tree, so it drops first,
+/// whichever way the test ends.
+struct Reaper(i32);
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        let Some(pid) = Pid::from_raw(self.0) else {
+            return;
+        };
+        if !alive(self.0) {
+            return;
+        }
+        let _ = kill_process(pid, Signal::TERM);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(self.0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if alive(self.0) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    }
+}
+
 /// The native sweep, with no `tmux` on `PATH` (Review Focus 6): it claims
 /// the task, starts a detached `task:exec` and says so with its pid; that
 /// run grades the task (two calls) into `done/`. Whatever it started is
@@ -206,8 +231,9 @@ fn native_sweep_spawns_task_exec() {
     s.put("tasks/inbox/first.md", TASK);
     let out = output(&mut s.ai(&["task:sweep"]));
     let stdout = text(&out.stdout);
+    let pid = announced_pid(&stdout).unwrap_or_else(|| panic!("no pid: {out:?}"));
+    let _reaper = Reaper(pid);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    let pid = announced_pid(&stdout).unwrap_or_else(|| panic!("no pid: {stdout}"));
     assert!(stdout.contains("Task 'first' started (pid "), "{stdout}");
     assert!(stdout.contains(", runner: stub).\n"), "{stdout}");
     assert!(
@@ -220,26 +246,14 @@ fn native_sweep_spawns_task_exec() {
     assert!(!stdout.contains("tmux"), "{stdout}");
 
     let deadline = Instant::now() + Duration::from_secs(20);
-    let finished = loop {
-        let done = s.done().iter().any(|n| n.ends_with("_first.task.md"));
-        if done && !alive(pid) {
-            break true;
-        }
-        if Instant::now() > deadline {
-            break false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    if !finished {
-        // The run guard takes the run's own children down with it.
-        if let Some(p) = Pid::from_raw(pid) {
-            let _ = kill_process(p, Signal::TERM);
-        }
-        panic!(
+    while !(s.done().iter().any(|n| n.ends_with("_first.task.md")) && !alive(pid)) {
+        assert!(
+            Instant::now() < deadline,
             "the detached run did not finish: done {:?}, cron.log:\n{}",
             s.done(),
             s.cron_log()
         );
+        std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(s.calls(), 2, "cron.log:\n{}", s.cron_log());
     assert!(!s.tasks().join("run/first.md").exists());

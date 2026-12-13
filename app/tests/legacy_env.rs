@@ -49,6 +49,51 @@ fn legacy_env_reads_script_dir_config() {
     assert_eq!(env.default_agents_root(), bare.join("agents"));
 }
 
+/// `AI_RUNNER` and the worktree triple, as `ai-eval` reads them: each
+/// variable to its own field, and an empty `AI_RUNNER` or `AI_WORKTREE`
+/// unset (`${VAR:-}`).
+#[test]
+fn legacy_env_run_variables() {
+    let d = tempfile::tempdir().unwrap();
+    let (wt, main, empty) = (Path::new("/wt"), Path::new("/main"), Path::new(""));
+    let get = env_from(&[
+        ("AI_SCRIPT_DIR", d.path()),
+        ("AI_RUNNER", Path::new("beta")),
+        ("AI_WORKTREE", wt),
+        ("AI_MAIN_WORKDIR", main),
+        ("AI_CONTAINER_PATH", Path::new("/c")),
+    ]);
+    let env = LegacyEnv::from_vars(&get, "ai-eval").unwrap();
+    assert_eq!(env.ai_runner().as_deref(), Some("beta"));
+    let w = env.worktree_inputs().unwrap();
+    assert_eq!(w.worktree, wt);
+    assert_eq!(w.main_workdir, main);
+    assert_eq!(w.container_path, "/c");
+
+    // Only AI_WORKTREE set: the others are empty, for core to refuse.
+    let get = env_from(&[("AI_SCRIPT_DIR", d.path()), ("AI_WORKTREE", wt)]);
+    let w = LegacyEnv::from_vars(&get, "ai-eval")
+        .unwrap()
+        .worktree_inputs()
+        .unwrap();
+    assert_eq!(w.main_workdir, empty);
+    assert_eq!(w.container_path, "");
+
+    for vars in [
+        vec![("AI_SCRIPT_DIR", d.path())],
+        vec![
+            ("AI_SCRIPT_DIR", d.path()),
+            ("AI_RUNNER", empty),
+            ("AI_WORKTREE", empty),
+            ("AI_MAIN_WORKDIR", main),
+        ],
+    ] {
+        let env = LegacyEnv::from_vars(&env_from(&vars), "ai-eval").unwrap();
+        assert_eq!(env.ai_runner(), None, "{vars:?}");
+        assert!(env.worktree_inputs().is_none(), "{vars:?}");
+    }
+}
+
 #[test]
 fn legacy_env_providers_beside_shim() {
     let d = tempfile::tempdir().unwrap();
