@@ -1,7 +1,10 @@
-//! The run guard (decision D7): while a task runs, SIGHUP or SIGTERM
-//! removes `run/<task>.state`, sends the same signal to every descendant of
-//! this process (the agent, the test commands, a grader's call), then kills
-//! the process by that signal, so its status is 128+n.
+//! The run guard (decision D7): while a task runs, SIGHUP, SIGTERM or
+//! SIGINT removes `run/<task>.state`, signals every descendant of this
+//! process (the agent, the test commands, a grader's call), then kills the
+//! process by that signal, so its status is 128+n. The descendants get the
+//! same signal, except for SIGINT, where they get SIGTERM: a background job
+//! of a non-interactive shell starts with SIGINT ignored and would survive.
+//! SIGQUIT is not guarded: like a crash, it leaves the state file.
 //!
 //! The whole tree is signalled, not one group: GNU `timeout`, which wraps
 //! the agent, moves itself into a group of its own. Bash's `ai-task` departs
@@ -16,8 +19,9 @@
 //! survivors. A refresh keeps the previous snapshot's live processes (same
 //! start time) besides the current tree, so a signal landing just before a
 //! refresh cannot drop the orphans it made. A process forked less than one
-//! poll before the signal, then orphaned by it, escapes on macOS. The orphans a subreaper inherits stay
-//! zombies until this process exits, which `ai --run` does when the run ends.
+//! poll before the signal, then orphaned by it, escapes on macOS. The
+//! orphans a subreaper inherits stay zombies until this process exits, which
+//! `ai --run` does when the run ends.
 //!
 //! The handler is `signal-hook`'s iterator on a thread of its own, installed
 //! once per process and armed or disarmed by the [`RunGuard`], not
@@ -33,8 +37,8 @@
 //! for good once it is set: the run never reaches its requeue or `DONE.md`.
 //!
 //! A signal ignored when the guard is first installed (SIGHUP under
-//! `nohup`) is left ignored, as bash, which cannot trap an inherited
-//! ignored signal in a non-interactive shell.
+//! `nohup`, SIGINT in a background job) is left ignored, as bash, which
+//! cannot trap an inherited ignored signal in a non-interactive shell.
 //!
 //! Descendants in another session than this process's (a `setsid` proposal,
 //! a tmux server) are left alone, with their own descendants: they are
@@ -46,14 +50,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rustix::process::{Pid, Signal, kill_process};
-use signal_hook::consts::{SIGHUP, SIGTERM};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use signal_hook::low_level::emulate_default_handler;
 
 /// The state file of the run being guarded; `None` when disarmed.
 static ARMED: Mutex<Option<PathBuf>> = Mutex::new(None);
 static WATCHER: OnceLock<()> = OnceLock::new();
-/// Set in the signal handler itself, at delivery of SIGHUP or SIGTERM.
+/// The signals the guard handles.
+const GUARDED: [i32; 3] = [SIGHUP, SIGTERM, SIGINT];
+/// Set in the signal handler itself, at delivery of a guarded signal.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// How many times the tree is listed again after a kill, for a child forked
@@ -77,20 +83,17 @@ pub fn install_run_guard(state_file: PathBuf) -> RunGuard {
     #[cfg(target_os = "linux")]
     let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
     WATCHER.get_or_init(|| {
-        // A signal this process started with ignored (SIGHUP under `nohup`)
-        // stays ignored, as bash cannot trap one.
-        let handled: Vec<i32> = [SIGHUP, SIGTERM]
-            .into_iter()
-            .filter(|&sig| !ignored(sig))
-            .collect();
+        // A signal this process started with ignored (SIGHUP under `nohup`,
+        // SIGINT in a background job) stays ignored, as bash cannot trap one.
+        let handled: Vec<i32> = GUARDED.into_iter().filter(|&sig| !ignored(sig)).collect();
         for &sig in &handled {
             // SAFETY: an atomic store is async-signal-safe.
             unsafe {
                 signal_hook::low_level::register(sig, || STOPPING.store(true, Ordering::SeqCst))
             }
-            .expect("SIGHUP and SIGTERM can be handled");
+            .expect("SIGHUP, SIGTERM and SIGINT can be handled");
         }
-        let signals = Signals::new(&handled).expect("SIGHUP and SIGTERM can be handled");
+        let signals = Signals::new(&handled).expect("SIGHUP, SIGTERM and SIGINT can be handled");
         std::thread::Builder::new()
             .name("run-guard".into())
             .spawn(move || watch(signals))
@@ -110,7 +113,7 @@ fn ignored(sig: i32) -> bool {
     }
 }
 
-/// Parks the calling thread for good when SIGHUP or SIGTERM has been
+/// Parks the calling thread for good when a guarded signal has been
 /// delivered since the guard was first installed: the guard thread is about
 /// to kill the process. Returns at once otherwise. A run calls it after each
 /// child wait, so a child killed by the signal never reads as the child's
@@ -166,12 +169,15 @@ fn on_signal(sig: i32, extra: impl Fn() -> Vec<u32>) {
     let armed = armed();
     if let Some(state) = armed.as_ref() {
         let _ = std::fs::remove_file(state);
-        if let Some(signal) = Signal::from_named_raw(sig) {
+        // SIGINT goes on as SIGTERM: a shell's background jobs ignore INT.
+        let forward = if sig == SIGINT { SIGTERM } else { sig };
+        if let Some(signal) = Signal::from_named_raw(forward) {
             kill_tree(signal, extra);
         }
     }
     let _ = emulate_default_handler(sig);
-    // Not reached: the default action of SIGHUP and SIGTERM ends the process.
+    // Not reached: the default action of every guarded signal ends the
+    // process.
     std::process::exit(128 + sig);
 }
 

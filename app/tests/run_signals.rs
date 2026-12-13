@@ -80,6 +80,21 @@ fn pid_of(pid: u32) -> Pid {
     Pid::from_raw(pid as i32).unwrap()
 }
 
+/// The example, with SIGINT at its default disposition whatever this test
+/// process inherited (a runner started as a background job has it ignored,
+/// and the guard would then rightly leave it so).
+fn example_command() -> Command {
+    let mut command = Command::new(example());
+    // SAFETY: `signal(2)` is async-signal-safe and touches no parent memory.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    command
+}
+
 /// The example, its pids of interest, and a KILL for all of them on drop,
 /// so a failing test leaves no sleeper behind.
 struct Run {
@@ -106,7 +121,7 @@ impl Run {
     }
 
     fn start_line(state: &Path, extra: &[&str], line: &str, with_timeout: bool) -> Run {
-        Run::spawn(Command::new(example()), state, extra, line, with_timeout)
+        Run::spawn(example_command(), state, extra, line, with_timeout)
     }
 
     fn spawn(
@@ -225,7 +240,7 @@ fn descendants_finds_grandchildren() {
 
 #[test]
 fn guard_removes_state_and_dies_by_signal() {
-    for sig in [Signal::HUP, Signal::TERM] {
+    for sig in [Signal::HUP, Signal::TERM, Signal::INT] {
         for group in [false, true] {
             let what = format!(
                 "{sig:?} to the {}",
@@ -366,18 +381,20 @@ fn checkpoint_stops_the_main_thread() {
     assert!(!state.exists(), "state kept");
 }
 
-/// Under `nohup` SIGHUP arrives ignored; the guard leaves it so, as bash
-/// cannot trap an ignored signal: HUP does nothing, TERM still works.
-#[test]
-fn inherited_ignored_hup_stays_ignored() {
+/// Under `nohup` SIGHUP arrives ignored, and a background job of a
+/// non-interactive shell starts with SIGINT ignored; the guard leaves either
+/// so, as bash cannot trap an ignored signal: it does nothing, TERM still
+/// works.
+fn inherited_ignored_stays_ignored(sig: Signal) {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("t.state");
     std::fs::write(&state, "1\n").unwrap();
-    let mut command = Command::new(example());
+    let mut command = example_command();
+    let raw = sig.as_raw();
     // SAFETY: `signal(2)` is async-signal-safe and touches no parent memory.
     unsafe {
-        command.pre_exec(|| {
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        command.pre_exec(move || {
+            libc::signal(raw, libc::SIG_IGN);
             Ok(())
         });
     }
@@ -385,13 +402,23 @@ fn inherited_ignored_hup_stays_ignored() {
     let line = if with_timeout { AGENT_LINE } else { PLAIN_LINE };
     let mut run = Run::spawn(command, &state, &[], line, with_timeout);
 
-    kill_process(run.pid(), Signal::HUP).unwrap();
+    kill_process(run.pid(), sig).unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    assert!(run.child.try_wait().unwrap().is_none(), "HUP killed it");
-    assert!(state.exists(), "HUP removed the state");
+    assert!(run.child.try_wait().unwrap().is_none(), "{sig:?} killed it");
+    assert!(state.exists(), "{sig:?} removed the state");
 
     kill_process(run.pid(), Signal::TERM).unwrap();
     let status = run.wait(Instant::now() + Duration::from_secs(5));
     assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{status:?}");
     assert!(!state.exists(), "TERM kept the state");
+}
+
+#[test]
+fn inherited_ignored_hup_stays_ignored() {
+    inherited_ignored_stays_ignored(Signal::HUP);
+}
+
+#[test]
+fn inherited_ignored_int_stays_ignored() {
+    inherited_ignored_stays_ignored(Signal::INT);
 }

@@ -1,7 +1,7 @@
 //! `legacy:ai-task` through its shim: the argument loop, the usage, the
 //! launcher and its dry run (tmux stubbed), `--run` graded by a stub
 //! `ai-eval` (the Rust twin of bash's `test_propose_launch.sh`), the run
-//! guard on SIGHUP/SIGTERM, `--unblock` and `--prune-worktrees`.
+//! guard on SIGHUP/SIGTERM/SIGINT, `--unblock` and `--prune-worktrees`.
 //!
 //! Every run has a scratch `HOME` and `TASKS_DIR`, and a stub `tmux` first
 //! on `PATH`: no test starts a tmux server. The shim is the committed
@@ -680,6 +680,15 @@ fn signalled_run(
     cmd.process_group(0)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // SIGINT at its default disposition, whatever the runner inherited: an
+    // inherited ignored INT is rightly left ignored by the guard.
+    // SAFETY: `signal(2)` is async-signal-safe and touches no parent memory.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
     let mut child = spawn(&mut cmd);
     let pid = Pid::from_child(&child);
     let t0 = Instant::now();
@@ -714,13 +723,14 @@ fn signalled_run(
     (s, pid)
 }
 
-/// Review Focus 1, through the shim: SIGHUP and SIGTERM, to the pid and to
-/// the group, end the run by that signal with its agent gone in both cases.
+/// Review Focus 1, through the shim: SIGHUP, SIGTERM and SIGINT, to the pid
+/// and to the group, end the run by that signal with its agent gone in both
+/// cases.
 #[cfg(target_os = "linux")]
 #[test]
 fn run_signal_kills_agent() {
     use rustix::process::{Signal, kill_process_group};
-    for sig in [Signal::HUP, Signal::TERM] {
+    for sig in [Signal::HUP, Signal::TERM, Signal::INT] {
         for group in [false, true] {
             let what = format!("{sig:?} group={group}");
             let (_s, pid) = signalled_run(": > \"$started\"; sleep 20;", sig, group);
@@ -736,12 +746,12 @@ fn run_signal_kills_agent() {
 
 /// Review Focus 5: the agent behind GNU `timeout`, which moves itself into
 /// a group of its own. No `sleep 20` survives the run, whichever signal
-/// and target.
+/// (SIGINT included: Ctrl-C in the run's tmux pane) and target.
 #[cfg(target_os = "linux")]
 #[test]
 fn run_signal_kills_timeout_child() {
     use rustix::process::{Pid, Signal, kill_process, kill_process_group};
-    for sig in [Signal::HUP, Signal::TERM] {
+    for sig in [Signal::HUP, Signal::TERM, Signal::INT] {
         for group in [false, true] {
             let what = format!("{sig:?} group={group}");
             let (s, pid) = signalled_run(": > \"$started\"; timeout 30 sleep 20;", sig, group);
