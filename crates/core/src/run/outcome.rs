@@ -118,7 +118,7 @@ impl Run<'_> {
         )?;
         self.pause(cooldown, None, err)?;
         self.await_grading(err)?;
-        self.deps.notifier.critical(
+        self.critical(
             &format!("ai-task [{eval_runner}]: Evaluator Auth Failure"),
             &format!(
                 "{} ran fine but could not be graded (auth on '{eval_runner}'). Work kept; grading deferred.",
@@ -148,7 +148,7 @@ impl Run<'_> {
         )?;
         self.pause(cooldown, Some(limit), err)?;
         self.await_grading(err)?;
-        self.deps.notifier.critical(
+        self.critical(
             &format!("ai-task [{eval_runner}]: Evaluator Usage Limit"),
             &format!(
                 "{} ran fine but could not be graded (usage limit on '{eval_runner}', paused until {until}). Work kept; grading deferred.",
@@ -189,7 +189,7 @@ impl Run<'_> {
             err,
         )?;
         self.requeue(err)?;
-        self.deps.notifier.normal(
+        self.normal(
             &format!("ai-task [{}]: Eval Timed Out", self.runner),
             &format!(
                 "{} verification timed out — requeued, no retry burned.",
@@ -214,7 +214,7 @@ impl Run<'_> {
             err,
         )?;
         self.to_review(err)?;
-        self.deps.notifier.critical(
+        self.critical(
             &format!("ai-task [{}]: Unsatisfiable Criteria", self.runner),
             &format!(
                 "{} cannot pass as written. The TASK FILE needs fixing, not the code — see ## Unsatisfiable Criteria in the report. Moved to review/, no retry burned.",
@@ -272,7 +272,7 @@ impl Run<'_> {
             err,
         )?;
         self.requeue(err)?;
-        self.deps.notifier.normal(
+        self.normal(
             &format!("ai-task [{}]: Task Requeued", self.runner),
             &format!(
                 "{} failed evaluation (retry {new}/{max}). Requeued.",
@@ -291,7 +291,7 @@ impl Run<'_> {
             err,
         )?;
         self.to_review(err)?;
-        self.deps.notifier.critical(
+        self.critical(
             &format!("ai-task [{}]: Needs Review", self.runner),
             &format!("{} failed evaluation after {max} retries.", self.task_name),
         );
@@ -387,9 +387,7 @@ impl Run<'_> {
                 " {suggestions} follow-up suggestion(s) in suggestions/."
             ));
         }
-        self.deps
-            .notifier
-            .normal(&format!("ai-task [{}]: Task Done", self.runner), &msg);
+        self.normal(&format!("ai-task [{}]: Task Done", self.runner), &msg);
         Ok(RunOutcome::Completed {
             grade_only,
             agent_status,
@@ -477,6 +475,8 @@ impl Run<'_> {
                 .iter()
                 .filter(|k| **k == iso.key)
                 .count();
+            // Each key's slug is checked by `git check-ref-format`.
+            (self.deps.checkpoint)();
             let mut rm_err = Vec::new();
             let note = if siblings > 0 {
                 format!(
@@ -510,7 +510,7 @@ impl Run<'_> {
             let _ = err.write_all(&prefix_lines(&rm_err, b"ai-task: "));
             note
         } else {
-            self.deps.notifier.critical(
+            self.critical(
                 &format!("ai-task [{}]: Commit Refused", self.runner),
                 &format!(
                     "{} passed, but its commit on {} was refused. The work is in {}.",

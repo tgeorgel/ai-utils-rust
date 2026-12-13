@@ -260,3 +260,43 @@ pub fn assert_retries_unchanged(side: &Side, c: &Case) {
     assert_eq!(section(file, "Retries"), section(c.task, "Retries"));
     assert_eq!(retries_from_task(file), retries_from_task(c.task));
 }
+
+/// `c` run with a checkpoint that records, at each call, whether `DONE.md`
+/// exists and whether the task is still where the run started: the outcome
+/// and those snapshots. Pins where the run checkpoints, call for call.
+#[allow(dead_code)]
+pub fn checkpoints(c: &Case) -> (RunOutcome, Vec<(bool, bool)>) {
+    let (fx, cfg, task) = setup(c);
+    let ctx = ctx(&fx, &cfg);
+    let notifier = LogNotifier::default();
+    let proposals = Proposals::default();
+    let seen = RefCell::new(Vec::new());
+    let checkpoint = || {
+        seen.borrow_mut()
+            .push((fx.tasks().join("DONE.md").exists(), task.exists()));
+    };
+    let deps = RunDeps {
+        notifier: &notifier,
+        proposals: &proposals,
+        grader: &ai_core::run::grader::InProcess,
+        now: &fixed_now,
+        local_time: &super::utc_local,
+        project_lock_wait: None,
+        checkpoint: &checkpoint,
+    };
+    let args = RunArgs {
+        task_file: &task,
+        runner_flag: None,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let o = run(&ctx, &args, &deps, &mut out, &mut err);
+    (o, seen.take())
+}
+
+/// `n` snapshots taken before the run wrote anything, then `rest`.
+#[allow(dead_code)]
+pub fn before_then(n: usize, rest: &[(bool, bool)]) -> Vec<(bool, bool)> {
+    let mut v = vec![(false, true); n];
+    v.extend_from_slice(rest);
+    v
+}

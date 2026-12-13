@@ -83,7 +83,8 @@ pub fn parse_legacy_task(args: &[String]) -> Result<LegacyTask, (u8, String)> {
     let mut task = String::new();
     let mut dry_run = false;
     // `${2:?msg}`: a missing or empty value stops bash with status 1 (D8).
-    let value = |i: usize, msg: &str| match args.get(i + 1) {
+    // `i` is the value's index, the option's own already passed.
+    let value = |i: usize, msg: &str| match args.get(i) {
         Some(v) if !v.is_empty() => Ok(v.clone()),
         _ => Err((1, format!("ai-task: 2: {msg}\n"))),
     };
@@ -94,16 +95,16 @@ pub fn parse_legacy_task(args: &[String]) -> Result<LegacyTask, (u8, String)> {
         match arg {
             "--run" => {
                 mode = Mode::Run;
-                task = value(i - 1, "--run requires a task file")?;
+                task = value(i, "--run requires a task file")?;
                 i += 1;
             }
             "--runner" => {
-                runner = value(i - 1, "--runner requires a runner name")?;
+                runner = value(i, "--runner requires a runner name")?;
                 i += 1;
             }
             "--dry-run" => dry_run = true,
             "--unblock" => {
-                mode = Mode::Unblock(value(i - 1, "--unblock requires a task slug")?);
+                mode = Mode::Unblock(value(i, "--unblock requires a task slug")?);
                 i += 1;
             }
             "--prune-worktrees" => mode = Mode::Prune,
@@ -221,6 +222,12 @@ fn launch(env: &LegacyEnv, parsed: &LegacyTask) -> u8 {
 fn run_task(env: &LegacyEnv, task: &str, parsed: &LegacyTask) -> u8 {
     let ctx = env.ctx();
     let task_file = absolute(Path::new(task));
+    // bash l.522-524: the path as typed. Core, which only sees the absolute
+    // one, would print that.
+    if !task_file.is_file() {
+        let _ = writeln!(io::stderr().lock(), "Task file not found: {task}");
+        return 1;
+    }
     let guard = install_run_guard(run_state_path(&ctx.tree, &task_name(&task_file)));
     let proposals = ExecProposalLauncher {
         bin: env.propose_bin(),

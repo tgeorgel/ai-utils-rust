@@ -369,6 +369,19 @@ impl Run<'_> {
         self.iso.as_ref().map(Isolated::env).unwrap_or_default()
     }
 
+    /// A critical notification; `notify-send` is a child the run waits for,
+    /// so the checkpoint follows.
+    fn critical(&self, title: &str, body: &str) {
+        self.deps.notifier.critical(title, body);
+        (self.deps.checkpoint)();
+    }
+
+    /// A normal notification, then the checkpoint (see [`Run::critical`]).
+    fn normal(&self, title: &str, body: &str) {
+        self.deps.notifier.normal(title, body);
+        (self.deps.checkpoint)();
+    }
+
     /// `>> "$file"`.
     fn append(&self, path: &Path, bytes: &[u8], err: &mut dyn Write) -> Step<()> {
         append(path, bytes).map_err(|e| abort_io(err, path, &e))
@@ -575,7 +588,10 @@ impl Run<'_> {
         let content = std::fs::read(self.task_file)
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .map_err(|e| abort_io(err, self.task_file, &e))?;
-        let Some(key) = worktree_key(self.task_file, &content) else {
+        // Each slug is checked by `git check-ref-format`.
+        let key = worktree_key(self.task_file, &content);
+        (self.deps.checkpoint)();
+        let Some(key) = key else {
             let reason = format!("no usable worktree name for '{}'", self.task_name);
             return refuse(self, &reason, err);
         };
@@ -678,7 +694,7 @@ impl Run<'_> {
                 err,
             )?;
             self.requeue(err)?;
-            self.deps.notifier.critical(
+            self.critical(
                 &format!("ai-task [{}]: Worktree Setup Failed", self.runner),
                 &format!(
                     "{} deferred: ## Worktree Setup of project '{proj}' failed. Requeued, no retry burned.",
@@ -747,7 +763,7 @@ impl Run<'_> {
             .review()
             .join(format!("{}.md", self.task_name));
         mv(self.task_file, &dest).map_err(|e| abort_io(err, self.task_file, &e))?;
-        self.deps.notifier.critical(
+        self.critical(
             &format!("ai-task [{}]: Worktree Misconfigured", self.runner),
             &format!(
                 "{} not run: {reason}. Fix projects/{project}.md, then ai-task --unblock.",
@@ -816,6 +832,7 @@ impl Run<'_> {
                 b"Deferred: authentication failure (no work performed, retry not counted).\n"
                     .to_vec();
             block.extend(p.json_text_raw(json));
+            (self.deps.checkpoint)();
             block.extend(
                 format!(
                     "\n---\n\n**Deferred:** {} — requeued to inbox pending re-authentication.\n",
@@ -833,7 +850,7 @@ impl Run<'_> {
                 self.pause(&marker, None, err)?;
             }
             self.requeue(err)?;
-            self.deps.notifier.critical(
+            self.critical(
                 &format!("ai-task [{}]: Auth Failure", self.runner),
                 &format!(
                     "{} deferred — re-authenticate this runner. Its queue is paused for the cooldown.",
@@ -852,6 +869,7 @@ impl Run<'_> {
             let mut block =
                 b"Deferred: usage limit reached (no work performed, retry not counted).\n".to_vec();
             block.extend(p.json_text_raw(json));
+            (self.deps.checkpoint)();
             block.extend(
                 format!(
                     "\n---\n\n**Deferred:** {} — requeued to inbox; runner paused until {until}.\n",
@@ -869,7 +887,7 @@ impl Run<'_> {
                 self.pause(&marker, Some((&limit, now)), err)?;
             }
             self.requeue(err)?;
-            self.deps.notifier.critical(
+            self.critical(
                 &format!("ai-task [{}]: Usage Limit", self.runner),
                 &format!(
                     "{} deferred — {} is paused until {until}.",
@@ -918,7 +936,7 @@ impl Run<'_> {
                 err,
             )?;
             self.requeue(err)?;
-            self.deps.notifier.critical(
+            self.critical(
                 &format!("ai-task [{}]: Task Interrupted", self.runner),
                 &format!("{} {reason} — requeued, no retry burned.", self.task_name),
             );

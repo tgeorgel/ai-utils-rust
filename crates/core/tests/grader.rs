@@ -204,8 +204,10 @@ fn checkpoint_follows_every_child_wait_on_a_pass() {
             agent_status: 0
         }
     );
+    // The suggester's two, then the closing notification's, after the
+    // archive.
     let mut want = vec![(false, true); PRELUDE + WORK + 3];
-    want.extend([(true, true); 2]);
+    want.extend([(true, true), (true, true), (true, false)]);
     assert_eq!(seen, want);
 }
 
@@ -221,5 +223,37 @@ fn checkpoint_follows_every_child_wait_on_a_failure() {
         &["done", "- [FAIL] x: no\n\nVERDICT: FAIL\n", "another way"],
     );
     assert_eq!(o, RunOutcome::Requeued { retry: 2 });
-    assert_eq!(seen, vec![(false, true); PRELUDE + WORK + 5]);
+    // Then the notification's, after the log line and the requeue.
+    let mut want = vec![(false, true); PRELUDE + WORK + 5];
+    want.push((true, false));
+    assert_eq!(seen, want);
+}
+
+/// The deferral branches of the work phase: each reading of the captures
+/// the run makes before it writes is followed by a checkpoint (the auth and
+/// limit branches read the response text again for the report), and so is
+/// the closing notification, after the requeue.
+#[test]
+fn checkpoint_pins_the_work_deferrals() {
+    use support::run::{before_then, case, checkpoints};
+    let task = "# t\n";
+    let after = [(true, false)];
+    // Load, alias, prompt, call, auth; the text for the report.
+    let (o, seen) = checkpoints(&case(task, vec![(1, Some("STUB-AUTH-FAIL"), "")]));
+    assert_eq!(o, RunOutcome::Deferred(ai_core::run::Deferral::AuthFailure));
+    assert_eq!(seen, before_then(PRELUDE + 3 + 1, &after), "auth");
+    // ... then the limit; the text for the report.
+    let (o, seen) = checkpoints(&case(task, vec![(1, None, "limit=\n")]));
+    assert_eq!(
+        o,
+        RunOutcome::Deferred(ai_core::run::Deferral::UsageLimit { reset: None })
+    );
+    assert_eq!(seen, before_then(PRELUDE + 4 + 1, &after), "limit");
+    // ... then the empty-response check.
+    let (o, seen) = checkpoints(&case(task, vec![(1, None, "")]));
+    assert_eq!(
+        o,
+        RunOutcome::Deferred(ai_core::run::Deferral::Interrupted { status: 1 })
+    );
+    assert_eq!(seen, before_then(PRELUDE + 5, &after), "silent");
 }

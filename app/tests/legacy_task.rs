@@ -411,6 +411,20 @@ fn legacy_task_unblock_and_prune_through_shim() {
     assert_eq!(text(&out.stdout), "No finished worktree to prune.\n");
 }
 
+/// `--run` on a missing file names it as typed (bash l.522-524), relative
+/// or not, and exits 1 with nothing written.
+#[test]
+fn legacy_task_run_missing_file_as_typed() {
+    let s = Scratch::picker();
+    for arg in ["missing.md", "../nowhere/missing.md"] {
+        let out = output(&mut s.shim(&["--run", arg]));
+        assert_eq!(out.status.code(), Some(1), "{arg}: {out:?}");
+        assert_eq!(text(&out.stderr), format!("Task file not found: {arg}\n"));
+        assert_eq!(text(&out.stdout), "");
+    }
+    assert!(!s.tasks().join("DONE.md").exists());
+}
+
 /// The twin of `test_propose_launch.sh`'s tree: a stub provider `stub`, a
 /// project `demo`, a stub `ai-propose` that records its argument and
 /// whether the project lock is free while it runs. `eval` is the stub
@@ -511,6 +525,8 @@ fn legacy_task_run_twin_of_propose_launch() {
     if cfg!(target_os = "linux") {
         assert_eq!(lock, "free\n", "project lock held by the proposal");
     } else {
+        // Advisory off Linux: without `flock` on PATH the stub records
+        // `noflock` and the lock is not checked here; Linux is binding.
         assert_ne!(lock, "held\n", "project lock held by the proposal");
     }
 
@@ -571,6 +587,8 @@ fn legacy_task_run_twin_of_propose_launch() {
             .any(|p| p.to_string_lossy().ends_with("_2026-11-06_fourth.task.md")),
         "{done:?}"
     );
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!s.path("proposed").exists(), "nothing graded, yet proposed");
 }
 
 /// Processes of group `pgid` that are not zombies, from `/proc`.

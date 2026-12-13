@@ -692,3 +692,60 @@ fn report_a_directory_aborts_after_landing() {
     );
     assert!(!b.rx.root().join("repo/.ai-worktrees/t").exists());
 }
+
+/// The isolation gate's checkpoints for a first run (the worktree key,
+/// whose slug git checks; one base ref, the ensure, the base record, the
+/// claim, the setup).
+const ISOLATE: usize = 6;
+/// Load, isolate, alias, the work phase (prompt, call, auth, limit, empty
+/// check, body), the grader's call and the grading's return.
+const UNTIL_GRADED: usize = 1 + ISOLATE + 1 + 6 + 2;
+
+/// An isolated PASS checkpoints after every child of the gate and of the
+/// landing (the commit, `rev-parse`, the sibling keys, whose slugs git
+/// checks, the removal), all before `DONE.md`,
+/// then after the closing notification.
+#[test]
+fn checkpoint_pins_isolate_and_land() {
+    use support::run::{before_then, checkpoints};
+    let c = Case {
+        projects: &[("demo", PROJECT)],
+        prepare: repo,
+        provider: HOOK,
+        ..case(TASK, vec![WORK, PASS])
+    };
+    let (o, seen) = checkpoints(&c);
+    assert_eq!(
+        o,
+        RunOutcome::Completed {
+            grade_only: false,
+            agent_status: 0
+        }
+    );
+    assert_eq!(seen, before_then(UNTIL_GRADED + 4, &[(true, false)]));
+}
+
+/// A refused commit: the commit's checkpoint, then the Commit Refused
+/// notification's, both before `DONE.md`; then the closing notification's.
+#[test]
+fn checkpoint_pins_commit_refused() {
+    use support::run::{before_then, checkpoints};
+    let c = Case {
+        projects: &[("demo", PROJECT)],
+        prepare: |fx| {
+            repo(fx);
+            git_hook(fx, "pre-commit", "#!/bin/bash\necho no >&2\nexit 1\n");
+        },
+        provider: HOOK,
+        ..case(TASK, vec![WORK, PASS])
+    };
+    let (o, seen) = checkpoints(&c);
+    assert_eq!(
+        o,
+        RunOutcome::Completed {
+            grade_only: false,
+            agent_status: 0
+        }
+    );
+    assert_eq!(seen, before_then(UNTIL_GRADED + 2, &[(true, false)]));
+}
