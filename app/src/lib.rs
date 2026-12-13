@@ -1,4 +1,5 @@
 mod console;
+pub mod legacy;
 
 use std::fs::DirBuilder;
 use std::io;

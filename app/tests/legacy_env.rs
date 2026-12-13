@@ -1,0 +1,138 @@
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+use std::process::Command;
+
+use ai_app::legacy::{LegacyEnv, local_time};
+
+fn env_from(vars: &[(&str, &Path)]) -> impl Fn(&str) -> Option<OsString> + use<> {
+    let map: HashMap<String, OsString> = vars
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.as_os_str().to_owned()))
+        .collect();
+    move |k| map.get(k).cloned()
+}
+
+#[test]
+fn legacy_env_reads_script_dir_config() {
+    let d = tempfile::tempdir().unwrap();
+    let script = d.path().join("s");
+    let home = d.path().join("h");
+    let (t1, t2) = (d.path().join("t1"), d.path().join("t2"));
+    fs::create_dir_all(&script).unwrap();
+    fs::write(
+        script.join("config"),
+        format!("tasks_dir={}\n", t1.display()),
+    )
+    .unwrap();
+
+    let get = env_from(&[("AI_SCRIPT_DIR", &script), ("HOME", &home)]);
+    let env = LegacyEnv::from_vars(&get, "ai-ask").unwrap();
+    assert_eq!(env.ctx().tree.inbox(), t1.join("inbox"));
+
+    let get = env_from(&[
+        ("AI_SCRIPT_DIR", &script),
+        ("HOME", &home),
+        ("TASKS_DIR", &t2),
+    ]);
+    let env = LegacyEnv::from_vars(&get, "ai-ask").unwrap();
+    assert_eq!(env.ctx().tree.inbox(), t2.join("inbox"));
+
+    let bare = d.path().join("bare");
+    fs::create_dir_all(&bare).unwrap();
+    let get = env_from(&[("AI_SCRIPT_DIR", &bare), ("HOME", &home)]);
+    let env = LegacyEnv::from_vars(&get, "ai-ask").unwrap();
+    assert_eq!(env.ctx().tree.inbox(), home.join("tasks/inbox"));
+    assert_eq!(env.default_agents_root(), bare.join("agents"));
+}
+
+#[test]
+fn legacy_env_providers_beside_shim() {
+    let d = tempfile::tempdir().unwrap();
+    let script = d.path().join("s");
+    fs::create_dir_all(&script).unwrap();
+    fs::write(script.join("config"), "providers_dir=/elsewhere\n").unwrap();
+    let get = env_from(&[("AI_SCRIPT_DIR", &script), ("HOME", d.path())]);
+    let ctx = LegacyEnv::from_vars(&get, "ai-ask").unwrap().ctx();
+    assert_eq!(ctx.providers_dir, Some(script.join("providers")));
+    assert_eq!(ctx.home, d.path());
+}
+
+#[test]
+fn legacy_env_requires_script_dir() {
+    let none = |_: &str| None;
+    let err = LegacyEnv::from_vars(&none, "ai-ask").unwrap_err();
+    assert_eq!(
+        err,
+        "ai: legacy:ai-ask must be run through its shim (AI_SCRIPT_DIR unset)"
+    );
+    let empty = |k: &str| (k == "AI_SCRIPT_DIR").then(OsString::new);
+    assert!(
+        LegacyEnv::from_vars(&empty, "ai-task")
+            .unwrap_err()
+            .contains("legacy:ai-task")
+    );
+}
+
+#[test]
+fn legacy_env_missing_home_is_root() {
+    let get = |k: &str| (k == "AI_SCRIPT_DIR").then(|| OsString::from("/x"));
+    let env = LegacyEnv::from_vars(&get, "ai-ask").unwrap();
+    assert_eq!(env.home, Path::new("/"));
+}
+
+#[test]
+fn legacy_env_follows_symlinked_shim() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path().canonicalize().unwrap();
+    let (real, bin, copy, fake) = (
+        d.join("real"),
+        d.join("bin"),
+        d.join("copy"),
+        d.join("fake"),
+    );
+    for p in [&real, &bin, &copy, &fake] {
+        fs::create_dir_all(p).unwrap();
+    }
+    let shim = "#!/bin/sh\nAI_SCRIPT_DIR=\"$(dirname \"$(realpath \"$0\")\")\" exec ai legacy:ai-ask -- \"$@\"\n";
+    for dir in [&real, &copy] {
+        let f = dir.join("ai-ask");
+        fs::write(&f, shim).unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    symlink(real.join("ai-ask"), bin.join("ai-ask")).unwrap();
+    let ai = fake.join("ai");
+    fs::write(&ai, "#!/bin/sh\nprintf '%s' \"$AI_SCRIPT_DIR\"\n").unwrap();
+    fs::set_permissions(&ai, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!("{}:/usr/bin:/bin", fake.display());
+    let run = |p: &Path| {
+        let out = Command::new(p).env("PATH", &path).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(run(&bin.join("ai-ask")), real.display().to_string());
+    assert_eq!(run(&copy.join("ai-ask")), copy.display().to_string());
+}
+
+#[test]
+fn local_time_is_dst_correct() {
+    if std::env::var_os("LEGACY_TZ_CHILD").is_some() {
+        assert_eq!(local_time(1_782_000_000).offset().local_minus_utc(), 7200);
+        assert_eq!(local_time(1_767_225_600).offset().local_minus_utc(), 3600);
+        return;
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["local_time_is_dst_correct", "--exact", "--nocapture"])
+        .env("TZ", "Europe/Paris")
+        .env("LEGACY_TZ_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+}

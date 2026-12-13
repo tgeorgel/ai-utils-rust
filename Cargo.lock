@@ -65,6 +65,8 @@ dependencies = [
 name = "ai-app"
 version = "0.1.0"
 dependencies = [
+ "ai-core",
+ "chrono",
  "laravel-rust",
  "tempfile",
 ]

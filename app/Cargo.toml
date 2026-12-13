@@ -17,6 +17,8 @@ path = "src/main.rs"
 # The console needs no feature: it is always built. The defaults (inertia,
 # minijinja) serve web pages, which this app has none of.
 laravel-rust = { version = "0.3", default-features = false }
+ai-core = { path = "../crates/core" }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
