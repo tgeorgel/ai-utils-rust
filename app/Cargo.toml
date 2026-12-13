@@ -1,0 +1,22 @@
+[package]
+name = "ai-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.99"
+publish = false
+
+[lib]
+name = "ai_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ai"
+path = "src/main.rs"
+
+[dependencies]
+# The console needs no feature: it is always built. The defaults (inertia,
+# minijinja) serve web pages, which this app has none of.
+laravel-rust = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"
