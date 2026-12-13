@@ -3,4 +3,5 @@
 mod env;
 pub mod io;
 
+pub(crate) use env::is_executable;
 pub use env::{LegacyEnv, NativeEnv, home_from_process, home_from_vars, local_time, now};

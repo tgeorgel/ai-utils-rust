@@ -1,5 +1,6 @@
 pub mod console;
 pub mod legacy;
+pub mod run;
 
 use std::fs::DirBuilder;
 use std::io;

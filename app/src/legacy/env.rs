@@ -1,7 +1,7 @@
 //! The only place in `app` that reads the process environment.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ai_core::config::{Config, config_path_from, tasks_dir_from};
 use ai_core::ctx::Ctx;
@@ -64,6 +64,43 @@ impl LegacyEnv {
     pub fn default_agents_root(&self) -> PathBuf {
         self.script_dir.join("agents")
     }
+
+    /// `$HOME/bin/<script>` when it is executable, else
+    /// `<script_dir>/<script>` (bash's `SELF_BIN`, l.1669).
+    pub fn self_bin(&self, script: &str) -> PathBuf {
+        let home_bin = self.home.join("bin").join(script);
+        if is_executable(&home_bin) {
+            home_bin
+        } else {
+            self.script_dir.join(script)
+        }
+    }
+
+    /// The grader bash runs: `$HOME/bin/ai-eval`, else
+    /// `<script_dir>/ai-eval` (`EVAL_BIN`, l.1007).
+    pub fn eval_bin(&self) -> PathBuf {
+        self.self_bin("ai-eval")
+    }
+
+    /// `<script_dir>/ai-propose` only, as `launch_proposal` looks it up.
+    pub fn propose_bin(&self) -> PathBuf {
+        self.script_dir.join("ai-propose")
+    }
+
+    /// bash's `$TASKS_DIR` once `lib.sh` has set it: the variable verbatim
+    /// when set and non-empty, else the tree the config or `HOME` gives.
+    /// Not canonicalised: the tmux line hands it on as typed.
+    pub fn tasks_dir_as_typed(&self) -> OsString {
+        let cfg = Config::load_with_home(&self.script_dir.join("config"), &self.home);
+        tasks_dir_from(self.tasks_env.clone(), &cfg, &self.home).into_os_string()
+    }
+}
+
+/// bash's `[ -x path ]`: `access(2)` with `X_OK`, so root sees any
+/// execute bit, as bash does. `access` checks the real ids where bash
+/// checks the effective ones; they differ only under setuid.
+pub(crate) fn is_executable(path: &Path) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 /// What a native command (`agent:ask`, …) reads: the layout under
