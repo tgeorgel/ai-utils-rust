@@ -13,8 +13,10 @@
 //! process is a child subreaper (orphans come back to it, the walk stays
 //! complete); on macOS, which has none, the guard keeps a snapshot of the
 //! tree (pid and start time, every 50 ms) and also signals the snapshot's
-//! survivors. A process forked less than one poll before the signal, then
-//! orphaned by it, escapes on macOS. The orphans a subreaper inherits stay
+//! survivors. A refresh keeps the previous snapshot's live processes (same
+//! start time) besides the current tree, so a signal landing just before a
+//! refresh cannot drop the orphans it made. A process forked less than one
+//! poll before the signal, then orphaned by it, escapes on macOS. The orphans a subreaper inherits stay
 //! zombies until this process exits, which `ai --run` does when the run ends.
 //!
 //! The handler is `signal-hook`'s iterator on a thread of its own, installed
@@ -322,11 +324,25 @@ mod macos {
     pub(super) struct Snapshot(Vec<(u32, (u64, u64))>);
 
     impl Snapshot {
+        /// The current tree, merged with the previous snapshot's processes
+        /// still alive with the same start time. A signal that lands just
+        /// before a refresh has already orphaned some of them out of the
+        /// tree; the merge keeps them, so the next `survivors()` has them.
         pub(super) fn refresh(&mut self, root: u32) {
-            self.0 = session_descendants(root)
-                .into_iter()
-                .filter_map(|p| started(p).map(|s| (p, s)))
+            let mut next: Vec<(u32, (u64, u64))> = self
+                .0
+                .iter()
+                .copied()
+                .filter(|&(p, start)| started(p) == Some(start))
                 .collect();
+            for p in session_descendants(root) {
+                if let Some(start) = started(p)
+                    && !next.contains(&(p, start))
+                {
+                    next.push((p, start));
+                }
+            }
+            self.0 = next;
         }
 
         /// The snapshot's processes still alive (orphaned or not), and their
@@ -340,6 +356,67 @@ mod macos {
                 }
             }
             out
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        use super::{Snapshot, bsd_info, session_descendants};
+
+        /// A group signal that lands between `pending()` and `refresh()`:
+        /// the refresh walks a tree that has already lost the orphaned
+        /// `timeout`, and must not forget it.
+        #[test]
+        fn refresh_after_the_signal_keeps_the_orphan() {
+            if !Command::new("sh")
+                .args(["-c", "command -v timeout >/dev/null"])
+                .status()
+                .unwrap()
+                .success()
+            {
+                println!("note: no GNU timeout on PATH; nothing to orphan, skipped");
+                return;
+            }
+            let me = std::process::id();
+            let mut shell = Command::new("sh")
+                .args(["-c", "timeout 30 sleep 31; exit $?"])
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let timeout = loop {
+                let tree = session_descendants(shell.id());
+                if tree.len() == 2 {
+                    break tree[0];
+                }
+                assert!(Instant::now() < deadline, "tree never complete: {tree:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let mut snapshot = Snapshot::default();
+            snapshot.refresh(me);
+
+            // The group signal: the shell dies, `timeout` (own group) is
+            // orphaned to launchd, out of this process's tree.
+            let group = rustix::process::Pid::from_raw(shell.id() as i32).unwrap();
+            rustix::process::kill_process_group(group, rustix::process::Signal::TERM).unwrap();
+            let _ = shell.wait();
+            while bsd_info(timeout).is_some_and(|i| i.pbi_ppid != 1) {
+                assert!(Instant::now() < deadline, "timeout never orphaned");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            snapshot.refresh(me);
+
+            let survivors = snapshot.survivors();
+            let kill = rustix::process::Pid::from_raw(timeout as i32).unwrap();
+            let _ = rustix::process::kill_process(kill, rustix::process::Signal::TERM);
+            assert!(
+                survivors.contains(&timeout),
+                "the orphaned timeout {timeout} was forgotten: {survivors:?}"
+            );
         }
     }
 }
