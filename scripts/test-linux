@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the workspace tests on Linux (GNU tools) in Docker, with the bash
-# reference differential tests enabled. Extra args go to `cargo test`.
+# reference differential tests enabled. Extra args go to `cargo test`; with
+# none, clippy, the non-root differentials and the parity harness run too.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -60,6 +61,11 @@ exec docker run --rm \
     # again as nobody, from the binaries just built. None may skip, and
     # each must run exactly one test.
     if [ "$#" -eq 0 ]; then
+      # Lint the Linux-only code (the subreaper, the /proc walk), which a
+      # macOS clippy run never compiles. The image toolchain ships no clippy.
+      cargo clippy --version >/dev/null 2>&1 || rustup component add clippy
+      cargo clippy --version
+      cargo clippy --workspace --all-targets -- -D warnings
       home=/tmp/aiu-nonroot
       rm -rf "$home" && mkdir -p "$home" && chown 65534:65534 "$home"
       built=/tmp/aiu-nonroot-build.log
