@@ -83,6 +83,23 @@ fn legacy_env_missing_home_is_root() {
     assert_eq!(env.home, Path::new("/"));
 }
 
+/// `mktemp`'s directory: `TMPDIR`, else `/tmp` when unset or empty.
+#[test]
+fn legacy_env_tmp_dir() {
+    let env = |tmp: Option<&str>| {
+        let tmp = tmp.map(OsString::from);
+        let get = move |k: &str| match k {
+            "AI_SCRIPT_DIR" => Some(OsString::from("/x")),
+            "TMPDIR" => tmp.clone(),
+            _ => None,
+        };
+        LegacyEnv::from_vars(&get, "ai-task").unwrap().tmp_dir()
+    };
+    assert_eq!(env(None), Path::new("/tmp"));
+    assert_eq!(env(Some("")), Path::new("/tmp"));
+    assert_eq!(env(Some("/scratch/t")), Path::new("/scratch/t"));
+}
+
 #[test]
 fn legacy_env_follows_symlinked_shim() {
     let d = tempfile::tempdir().unwrap();

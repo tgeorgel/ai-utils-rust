@@ -313,6 +313,7 @@ fn grade_fx() -> GradeFx {
     let result = d.path().join("r.md");
     fs::write(&task, "# t\n").unwrap();
     fs::write(&result, "R\n").unwrap();
+    fs::create_dir_all(d.path().join("tmp")).unwrap();
     let dir = d.path().to_owned();
     GradeFx {
         _d: d,
@@ -334,6 +335,7 @@ fn grade(fx: &GradeFx, bin: &Path, err: &mut Vec<u8>) -> (ai_core::eval::Evaluat
     let checkpoints = std::cell::Cell::new(0);
     let ev = ExecGrader {
         bin: bin.to_owned(),
+        tmp_dir: fx.dir.join("tmp"),
     }
     .grade(
         &fx.ctx,
@@ -404,6 +406,11 @@ fn exec_grader_status_table() {
             "{tail}"
         );
         assert_ne!(Path::new(lines[9]), fx.result);
+        assert!(
+            Path::new(lines[9]).starts_with(fx.dir.join("tmp")),
+            "the report's temp file is in tmp_dir: {}",
+            lines[9]
+        );
         assert_eq!(fs::read_to_string(&fx.result).unwrap(), "R\n", "untouched");
     }
 }

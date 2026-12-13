@@ -18,9 +18,14 @@ use crate::legacy::is_executable;
 /// grader inherits this process's stdout and stderr, as bash's does: its
 /// stderr reaches the run's, which is where `err` writes in production.
 /// A usage limit is not read: through the executable it is a plain exit 3.
+/// No `--model` is passed: bash's run never gives `ai-eval` one, and
+/// neither does `core`'s (`model_flag` is always `None` there).
 pub struct ExecGrader {
     /// [`crate::legacy::LegacyEnv::eval_bin`].
     pub bin: PathBuf,
+    /// Where the report's temporary file goes:
+    /// [`crate::legacy::LegacyEnv::tmp_dir`].
+    pub tmp_dir: PathBuf,
 }
 
 impl Grader for ExecGrader {
@@ -37,7 +42,7 @@ impl Grader for ExecGrader {
         }
         // `EVAL_OUTPUT=$(mktemp)`. Bash's `set -e` would end the run here;
         // a grader cannot, so the grading is deferred instead (exit 3).
-        let output = match tempfile::NamedTempFile::new() {
+        let output = match tempfile::NamedTempFile::new_in(&self.tmp_dir) {
             Ok(f) => f,
             Err(e) => {
                 let _ = writeln!(err, "ai-task: mktemp: {e}");
@@ -52,9 +57,6 @@ impl Grader for ExecGrader {
         };
         if let Some(r) = args.runner_flag {
             command.arg("--runner").arg(r);
-        }
-        if let Some(m) = args.model_flag {
-            command.arg("--model").arg(m);
         }
         command
             .arg(args.task_file)

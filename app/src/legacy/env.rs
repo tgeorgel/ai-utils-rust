@@ -16,10 +16,12 @@ pub struct LegacyEnv {
     pub home: PathBuf,
     pub tasks_env: Option<OsString>,
     pub path: Option<OsString>,
+    /// `TMPDIR`, where bash's `mktemp` creates its files.
+    pub tmp_env: Option<OsString>,
 }
 
 impl LegacyEnv {
-    /// Reads `AI_SCRIPT_DIR`, `HOME`, `TASKS_DIR` and `PATH` through `get`.
+    /// Reads `AI_SCRIPT_DIR`, `HOME`, `TASKS_DIR`, `PATH` and `TMPDIR` through `get`.
     /// An empty `AI_SCRIPT_DIR` counts as unset; a missing `HOME` is `/`.
     pub fn from_vars(
         get: &dyn Fn(&str) -> Option<OsString>,
@@ -40,6 +42,7 @@ impl LegacyEnv {
             home,
             tasks_env: get("TASKS_DIR"),
             path: get("PATH"),
+            tmp_env: get("TMPDIR"),
         })
     }
 
@@ -87,6 +90,15 @@ impl LegacyEnv {
         self.script_dir.join("ai-propose")
     }
 
+    /// Where `mktemp` puts a file: `$TMPDIR`, else `/tmp` when it is unset
+    /// or empty.
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.tmp_env
+            .as_ref()
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+    }
+
     /// bash's `$TASKS_DIR` once `lib.sh` has set it: the variable verbatim
     /// when set and non-empty, else the tree the config or `HOME` gives.
     /// Not canonicalised: the tmux line hands it on as typed.
@@ -94,6 +106,13 @@ impl LegacyEnv {
         let cfg = Config::load_with_home(&self.script_dir.join("config"), &self.home);
         tasks_dir_from(self.tasks_env.clone(), &cfg, &self.home).into_os_string()
     }
+}
+
+/// `path` from the current directory when it is relative, as bash's `[ -f
+/// "$arg" ]` reads it; lexical, no link resolved. `core` never reads the
+/// cwd, so a typed task argument is made absolute here.
+pub fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// bash's `[ -x path ]`: `access(2)` with `X_OK`, so root sees any
