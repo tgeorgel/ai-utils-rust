@@ -40,3 +40,43 @@ fn shims_are_one_line() {
         assert_eq!(got, want, "{name} is not the one-line shim");
     }
 }
+
+/// `tests/parity/ported.txt` names exactly the files of `shims/`, each once.
+/// A script missing from it would keep its bash original in the parity
+/// tree, and its gate files would pass on bash; a name with no shim fails
+/// the harness. Read as the harness reads it: blank lines skipped, the last
+/// line with or without its newline.
+#[test]
+fn ported_list_is_the_shims() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut shims: Vec<String> = fs::read_dir(root.join("shims"))
+        .expect("shims/ is readable")
+        .map(|e| {
+            e.expect("entry")
+                .file_name()
+                .into_string()
+                .expect("UTF-8 name")
+        })
+        .collect();
+    shims.sort();
+    let list = fs::read_to_string(root.join("tests/parity/ported.txt")).expect("ported.txt");
+    let mut ported: Vec<String> = list
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    ported.sort();
+    let mut unique = ported.clone();
+    unique.dedup();
+    assert_eq!(unique, ported, "ported.txt names a script twice");
+    let unported: Vec<&String> = shims.iter().filter(|s| !ported.contains(s)).collect();
+    let unshimmed: Vec<&String> = ported.iter().filter(|p| !shims.contains(p)).collect();
+    assert!(
+        unported.is_empty(),
+        "shims missing from ported.txt: {unported:?}"
+    );
+    assert!(
+        unshimmed.is_empty(),
+        "ported.txt names scripts with no shim: {unshimmed:?}"
+    );
+}
