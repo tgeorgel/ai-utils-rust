@@ -88,6 +88,8 @@ struct Run {
     tree: Vec<u32>,
     sleeps: Vec<u32>,
     timeout: Option<u32>,
+    /// The `--detached` sleep, in a session of its own.
+    detached: Option<u32>,
 }
 
 impl Run {
@@ -112,17 +114,25 @@ impl Run {
             .stdout(Stdio::piped())
             .spawn()
             .expect("spawn run_guard");
-        let mut ready = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready, "ready\n");
+        let mut detached = None;
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            if let Some(pid) = line.strip_prefix("detached ") {
+                detached = Some(pid.trim().parse().unwrap());
+                continue;
+            }
+            assert_eq!(line, "ready\n");
+            break;
+        }
 
         let mut run = Run {
             child,
             tree: Vec::new(),
             sleeps: Vec::new(),
             timeout: None,
+            detached,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -130,7 +140,7 @@ impl Run {
             run.sleeps = tree
                 .iter()
                 .copied()
-                .filter(|&p| comm(p).as_deref() == Some("sleep"))
+                .filter(|&p| comm(p).as_deref() == Some("sleep") && Some(p) != run.detached)
                 .collect();
             run.timeout = tree
                 .iter()
@@ -177,6 +187,7 @@ impl Drop for Run {
     /// the tree, then the example.
     fn drop(&mut self) {
         let mut pids = self.tree.clone();
+        pids.extend(self.detached);
         pids.extend(descendants(self.child.id()));
         pids.push(self.child.id());
         for pid in pids {
@@ -298,4 +309,49 @@ fn dropped_guard_dies_by_default() {
         run.sleeps.iter().all(|&p| alive(p)),
         "agent killed by a dropped guard"
     );
+}
+
+/// A child in another session (a `setsid` proposal) outlives the guard; the
+/// agent, in this session, does not.
+#[test]
+fn guard_spares_another_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("t.state");
+    std::fs::write(&state, "1\n").unwrap();
+    let mut run = Run::start(&state, &["--detached"]);
+    let detached = run.detached.expect("detached pid");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    kill_process(run.pid(), Signal::TERM).unwrap();
+    let status = run.wait(deadline);
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{status:?}");
+    for &pid in &run.sleeps {
+        while alive(pid) {
+            assert!(Instant::now() < deadline, "agent sleep {pid} alive");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(alive(detached), "the detached sleep was killed");
+}
+
+/// The run's main thread sees the agent die (a group signal kills it at
+/// once) before the guard thread kills the process: [`checkpoint`] after
+/// the wait parks it, so it never goes on to write anything.
+#[test]
+fn checkpoint_stops_the_main_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("t.state");
+    let marker = dir.path().join("went-on");
+    std::fs::write(&state, "1\n").unwrap();
+    let mut run = Run::start(&state, &["--main-checkpoint", marker.to_str().unwrap()]);
+
+    kill_process_group(run.pid(), Signal::TERM).unwrap();
+    let status = run.wait(Instant::now() + Duration::from_secs(5));
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()), "{status:?}");
+    assert!(
+        !marker.exists(),
+        "the main thread went on past checkpoint()"
+    );
+    assert!(!state.exists(), "state kept");
 }

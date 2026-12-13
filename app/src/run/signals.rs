@@ -23,9 +23,20 @@
 //! later registration would not install the OS handler again. Dropping the
 //! guard disarms it: a signal then kills the process as by default, nothing
 //! removed, nothing signalled.
+//!
+//! The main thread can see the agent die before the guard thread has killed
+//! the process (a group signal kills the agent at once). So a low-level
+//! action sets `STOPPING` inside the signal handler, at delivery, and
+//! [`checkpoint`], called by the run after each child wait, parks the caller
+//! for good once it is set: the run never reaches its requeue or `DONE.md`.
+//!
+//! Descendants in another session than this process's (a `setsid` proposal,
+//! a tmux server) are left alone, with their own descendants: they are
+//! meant to outlive the run.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rustix::process::{Pid, Signal, kill_process};
@@ -36,6 +47,8 @@ use signal_hook::low_level::emulate_default_handler;
 /// The state file of the run being guarded; `None` when disarmed.
 static ARMED: Mutex<Option<PathBuf>> = Mutex::new(None);
 static WATCHER: OnceLock<()> = OnceLock::new();
+/// Set in the signal handler itself, at delivery of SIGHUP or SIGTERM.
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// How many times the tree is listed again after a kill, for a child forked
 /// between a listing and its parent's death.
@@ -58,6 +71,13 @@ pub fn install_run_guard(state_file: PathBuf) -> RunGuard {
     #[cfg(target_os = "linux")]
     let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
     WATCHER.get_or_init(|| {
+        for sig in [SIGHUP, SIGTERM] {
+            // SAFETY: an atomic store is async-signal-safe.
+            unsafe {
+                signal_hook::low_level::register(sig, || STOPPING.store(true, Ordering::SeqCst))
+            }
+            .expect("SIGHUP and SIGTERM can be handled");
+        }
         let signals = Signals::new([SIGHUP, SIGTERM]).expect("SIGHUP and SIGTERM can be handled");
         std::thread::Builder::new()
             .name("run-guard".into())
@@ -65,6 +85,19 @@ pub fn install_run_guard(state_file: PathBuf) -> RunGuard {
             .expect("spawn the run guard thread");
     });
     RunGuard { state_file }
+}
+
+/// Parks the calling thread for good when SIGHUP or SIGTERM has been
+/// delivered since the guard was first installed: the guard thread is about
+/// to kill the process. Returns at once otherwise. A run calls it after each
+/// child wait, so a child killed by the signal never reads as the child's
+/// own exit.
+pub fn checkpoint() {
+    if STOPPING.load(Ordering::SeqCst) {
+        loop {
+            std::thread::park();
+        }
+    }
 }
 
 impl Drop for RunGuard {
@@ -124,8 +157,8 @@ fn on_signal(sig: i32, extra: impl Fn() -> Vec<u32>) {
 fn kill_tree(signal: Signal, extra: impl Fn() -> Vec<u32>) {
     let mut signalled = HashSet::new();
     for _ in 0..KILL_ROUNDS {
-        let mut pids = descendants(std::process::id());
-        pids.extend(extra());
+        let mut pids = session_descendants(std::process::id());
+        pids.extend(extra().into_iter().filter(|&p| in_my_session(p)));
         let fresh: Vec<u32> = pids.into_iter().filter(|&p| signalled.insert(p)).collect();
         if fresh.is_empty() {
             break;
@@ -141,6 +174,24 @@ fn kill_tree(signal: Signal, extra: impl Fn() -> Vec<u32>) {
 /// Every live descendant of `pid` (zombies excluded), children first, then
 /// grandchildren, and so on. Empty when `pid` has none or is gone.
 pub fn descendants(pid: u32) -> Vec<u32> {
+    walk(pid, |_| true)
+}
+
+/// [`descendants`] in this process's session, the others pruned with their
+/// own descendants.
+fn session_descendants(pid: u32) -> Vec<u32> {
+    walk(pid, in_my_session)
+}
+
+fn in_my_session(pid: u32) -> bool {
+    let sid = |p: Option<Pid>| rustix::process::getsid(p).ok();
+    let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
+    pid.is_some_and(|p| sid(Some(p)).is_some_and(|s| Some(s) == sid(None)))
+}
+
+/// Breadth-first walk of `pid`'s live descendants, entering only the ones
+/// `keep` accepts.
+fn walk(pid: u32, keep: impl Fn(u32) -> bool) -> Vec<u32> {
     #[cfg(target_os = "linux")]
     let children = {
         let table = linux::children_table();
@@ -157,7 +208,7 @@ pub fn descendants(pid: u32) -> Vec<u32> {
     let mut parent = pid;
     loop {
         for child in children(parent) {
-            if seen.insert(child) {
+            if seen.insert(child) && keep(child) {
                 out.push(child);
             }
         }
@@ -208,7 +259,7 @@ mod macos {
     use std::ffi::{c_int, c_void};
     use std::mem::size_of;
 
-    use super::descendants;
+    use super::session_descendants;
 
     fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
         let pid = c_int::try_from(pid).ok()?;
@@ -272,7 +323,7 @@ mod macos {
 
     impl Snapshot {
         pub(super) fn refresh(&mut self, root: u32) {
-            self.0 = descendants(root)
+            self.0 = session_descendants(root)
                 .into_iter()
                 .filter_map(|p| started(p).map(|s| (p, s)))
                 .collect();
@@ -285,7 +336,7 @@ mod macos {
             for &(pid, start) in &self.0 {
                 if started(pid) == Some(start) {
                     out.push(pid);
-                    out.extend(descendants(pid));
+                    out.extend(session_descendants(pid));
                 }
             }
             out
