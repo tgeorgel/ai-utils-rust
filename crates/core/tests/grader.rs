@@ -176,13 +176,18 @@ fn checkpointed_run(
 const CHECKED_TASK: &str =
     "# t\n\n## Project\ndemo\n\n## Test Command\ntrue\n\n## Acceptance Criteria\n- x\n";
 
-/// The checkpoints of the work phase: the call, then each reading of its
-/// captures (auth, usage limit, empty response).
-const WORK: usize = 4;
+/// The checkpoints before the work phase: the provider's load and its
+/// model alias (each a child of a shell provider).
+const PRELUDE: usize = 2;
+
+/// The checkpoints of the work phase: the prompt (the provider's preamble),
+/// the call, each reading of its captures (auth, usage limit, empty
+/// response), and the report body (its usage table).
+const WORK: usize = 6;
 
 /// The checkpoint follows every child wait, and every one before the run
-/// writes `DONE.md` or moves the task comes before those writes: the work
-/// phase, the test command, the grader's call, the grading's return, then
+/// writes `DONE.md` or moves the task comes before those writes: the
+/// provider's load and model alias, the work phase, the test command, the grader's call, the grading's return, then
 /// (after the log line, before the archive) the suggester's call and its
 /// reading.
 #[test]
@@ -199,12 +204,12 @@ fn checkpoint_follows_every_child_wait_on_a_pass() {
             agent_status: 0
         }
     );
-    let mut want = vec![(false, true); WORK + 3];
+    let mut want = vec![(false, true); PRELUDE + WORK + 3];
     want.extend([(true, true); 2]);
     assert_eq!(seen, want);
 }
 
-/// A second failure: the work phase, the test command, the grader's call,
+/// A second failure: the load and alias, the work phase, the test command, the grader's call,
 /// the grading's return, and the strategy pass and its reading, all before
 /// the requeue.
 #[test]
@@ -216,5 +221,5 @@ fn checkpoint_follows_every_child_wait_on_a_failure() {
         &["done", "- [FAIL] x: no\n\nVERDICT: FAIL\n", "another way"],
     );
     assert_eq!(o, RunOutcome::Requeued { retry: 2 });
-    assert_eq!(seen, vec![(false, true); WORK + 5]);
+    assert_eq!(seen, vec![(false, true); PRELUDE + WORK + 5]);
 }

@@ -273,12 +273,15 @@ pub fn run(
         );
         return RunOutcome::NoRunner;
     };
-    let provider = match load_provider(
+    // A shell provider is checked in a bash child of its own.
+    let loaded = load_provider(
         &runner,
         Some(&providers_dir(ctx)),
         &ctx.cfg,
         ctx.cli_path.as_deref(),
-    ) {
+    );
+    (deps.checkpoint)();
+    let provider = match loaded {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "{e}");
@@ -491,6 +494,7 @@ impl Run<'_> {
             model_raw = self.ctx.cfg.default_model().unwrap_or_default();
         }
         let model = self.provider.model_alias(&model_raw);
+        (self.deps.checkpoint)();
 
         // Grade-only resume: a report waiting for its verdict is graded, not
         // run again. A pointer to a missing report is dropped.
@@ -631,7 +635,9 @@ impl Run<'_> {
         let container_path = field_file(&project_file, "Container Path").replace('`', "");
 
         let slug = worktree_slug(&self.task_name).unwrap_or_default();
-        if let Err(e) = worktree_claim(&worktree, &slug) {
+        let claimed = worktree_claim(&worktree, &slug);
+        (self.deps.checkpoint)();
+        if let Err(e) = claimed {
             let owner = match e {
                 ClaimError::Held(o) => o,
                 ClaimError::NoGitDir => String::new(),
@@ -761,15 +767,17 @@ impl Run<'_> {
         std::fs::write(&self.result_file, header)
             .map_err(|e| abort_io(err, &self.result_file, &e))?;
 
-        let (prompt, workdir) = work_prompt(
+        // The provider's preamble is a child of a shell provider.
+        let prompt = work_prompt(
             self.ctx,
             self.task_file,
             project,
             self.provider.as_ref(),
             self.iso.as_ref(),
             err,
-        )
-        .map_err(|e| {
+        );
+        (self.deps.checkpoint)();
+        let (prompt, workdir) = prompt.map_err(|e| {
             abort(
                 err,
                 format!("cat: {}: {}", self.task_file.display(), io_text(&e)),
@@ -918,6 +926,7 @@ impl Run<'_> {
         }
 
         let body = report_body(p, json, errf);
+        (self.deps.checkpoint)();
         self.append(&self.result_file, &body, err)?;
         let footer = report_footer(&self.now());
         self.append(&self.result_file, footer.as_bytes(), err)?;

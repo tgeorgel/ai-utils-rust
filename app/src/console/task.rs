@@ -248,6 +248,9 @@ fn run_task(env: &LegacyEnv, task: &str, parsed: &LegacyTask) -> u8 {
         let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
         run(&ctx, &args, &deps, &mut out, &mut err)
     };
+    // Whatever way the run ended, a signal delivered meanwhile ends the
+    // process here, by the guard, before it is disarmed.
+    checkpoint();
     drop(guard);
     ai_core::run::exit_code(&outcome)
 }
