@@ -1,3 +1,8 @@
+//! Shared test support, included with `mod support;`.
+#![allow(dead_code)]
+
+pub mod scratch;
+
 use std::path::Path;
 use std::process::Command;
 
