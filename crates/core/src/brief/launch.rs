@@ -13,7 +13,9 @@ use crate::picker::{Sessions, providers_dir, runner_available};
 use crate::providers::load_provider;
 use crate::queue::{md_by_age, task_stem};
 use crate::run::{io_text, mv};
+use crate::tree::Tree;
 use chrono::NaiveDateTime;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -34,6 +36,53 @@ pub struct BriefLaunch {
 /// Starts the decomposition of a claimed brief (production: 1c).
 pub trait BriefSpawner {
     fn spawn(&self, l: &BriefLaunch) -> io::Result<()>;
+
+    /// Checked by the fan-out after the empty-glob return and before the
+    /// loop (bash's `BRIEF_BIN` check). On `Err(status)` the spawner has
+    /// printed its own message and the fan-out stops with that status.
+    fn ready(&self, _err: &mut dyn Write) -> Result<(), u8> {
+        Ok(())
+    }
+
+    /// The lines printed once a launch started. `name` is the brief's stem
+    /// as raw bytes. The default is bash's four lines.
+    fn announce(
+        &self,
+        l: &BriefLaunch,
+        name: &OsStr,
+        stamp: &str,
+        tree: &Tree,
+        out: &mut dyn Write,
+    ) {
+        let s = &l.session;
+        let mut head = b"Decomposing '".to_vec();
+        head.extend_from_slice(name.as_bytes());
+        head.extend_from_slice(
+            format!("' in tmux session '{s}' (runner: {}).\n", l.runner).as_bytes(),
+        );
+        let _ = out.write_all(&head);
+        let _ = writeln!(out, "Tasks will be stamped: ## Runner {stamp}");
+        let _ = writeln!(out, "Monitor : tmux attach -t {s}");
+        let _ = writeln!(
+            out,
+            "Result  : {review}/ (review it, then move what you want into {gate}/)",
+            gate = tree.inbox().display(),
+            review = tree.backlog_review().display(),
+        );
+    }
+
+    /// The fan-out summary's session hint.
+    fn list_hint(&self, out: &mut dyn Write) {
+        let _ = writeln!(out, "List sessions : tmux ls");
+    }
+}
+
+/// A named brief: the absolute path the launcher works on, and the text
+/// the user typed (echoed in `Brief file not found`).
+#[derive(Debug, Clone, Copy)]
+pub struct BriefArg<'a> {
+    pub path: &'a Path,
+    pub as_typed: &'a OsStr,
 }
 
 /// What the launcher talks to besides the tree.
@@ -162,13 +211,12 @@ fn same_entry(f: &Path, run: &Path) -> bool {
 }
 
 /// One `ai-brief [--runner NAME] [brief.md]`. `brief`: the named brief
-/// (empty means absent), absolute: core resolves no cwd. Bash echoes the
-/// argument as typed in `Brief file not found`; here it is echoed as passed,
-/// so a relative argument's message is the 1c shim's concern.
+/// (an empty path means absent): `path` is absolute, core resolves no cwd,
+/// and `as_typed` is echoed in `Brief file not found`, as bash does.
 pub fn launch(
     ctx: &Ctx,
     runner_flag: Option<&str>,
-    brief: Option<&Path>,
+    brief: Option<BriefArg<'_>>,
     deps: &LaunchDeps,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -199,7 +247,7 @@ pub fn launch(
 
     // A named brief bypasses the cooldown: a manual run right after
     // re-authenticating.
-    let brief = brief.filter(|b| !b.as_os_str().is_empty());
+    let brief = brief.filter(|b| !b.path.as_os_str().is_empty());
     if brief.is_none() && !runner_available(ctx, &runner, (deps.now)().0) {
         let _ = writeln!(
             out,
@@ -233,11 +281,11 @@ pub fn launch(
 
     let brief_file = match brief {
         Some(b) => {
-            if !b.is_file() {
-                line(err, "Brief file not found: ", b, "");
+            if !b.path.is_file() {
+                line(err, "Brief file not found: ", Path::new(b.as_typed), "");
                 return LaunchOutcome::NotFound;
             }
-            b.to_path_buf()
+            b.path.to_path_buf()
         }
         None => match md_by_age(&tree.briefs()).into_iter().next() {
             Some(p) => p,
@@ -297,19 +345,7 @@ pub fn launch(
             format!("could not start session '{}': {}", l.session, io_text(&e)),
         );
     }
-    let s = &l.session;
-    let mut head = b"Decomposing '".to_vec();
-    head.extend_from_slice(name.as_bytes());
-    head.extend_from_slice(format!("' in tmux session '{s}' (runner: {}).\n", l.runner).as_bytes());
-    let _ = out.write_all(&head);
-    let _ = writeln!(out, "Tasks will be stamped: ## Runner {stamp}");
-    let _ = writeln!(out, "Monitor : tmux attach -t {s}");
-    let _ = writeln!(
-        out,
-        "Result  : {review}/ (review it, then move what you want into {gate}/)",
-        gate = tree.inbox().display(),
-        review = tree.backlog_review().display(),
-    );
+    deps.spawner.announce(&l, &name, &stamp, tree, out);
     LaunchOutcome::Started(l)
 }
 
@@ -350,10 +386,24 @@ pub fn launch_all(
     if list.is_empty() {
         return 0;
     }
+    if let Err(status) = deps.spawner.ready(err) {
+        return status;
+    }
     let (mut count, mut failed) = (0u32, 0u32);
     for f in &list {
-        let o = launch(ctx, runner_flag, Some(f), deps, out, err);
-        if exit_code(&o) == 0 {
+        // `--runner=` (empty): bash's child dies on `${2:?}` before any
+        // check of its own; the fan-out does no runner check either.
+        let ok = if runner_flag == Some("") {
+            let _ = writeln!(err, "ai-brief: 2: --runner requires a runner name");
+            false
+        } else {
+            let arg = BriefArg {
+                path: f,
+                as_typed: f.as_os_str(),
+            };
+            exit_code(&launch(ctx, runner_flag, Some(arg), deps, out, err)) == 0
+        };
+        if ok {
             count += 1;
         } else {
             failed += 1;
@@ -369,7 +419,7 @@ pub fn launch_all(
     } else {
         let _ = writeln!(out, "{count} brief(s) launched in parallel.");
     }
-    let _ = writeln!(out, "List sessions : tmux ls");
+    deps.spawner.list_hint(out);
     line(out, "Review queue  : ", &tree.backlog_review(), "/");
     let _ = writeln!(
         out,

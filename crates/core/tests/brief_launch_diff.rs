@@ -454,7 +454,11 @@ fn rust_side(fx: &Fixture, sc: &Scenario) -> Side {
     let status = if sc.script == "ai-briefs" {
         launch_all(&ctx, runner, &deps, &mut out, &mut err)
     } else {
-        let o = launch(&ctx, runner, brief.as_deref(), &deps, &mut out, &mut err);
+        let arg = brief.as_deref().map(|p| BriefArg {
+            path: p,
+            as_typed: p.as_os_str(),
+        });
+        let o = launch(&ctx, runner, arg, &deps, &mut out, &mut err);
         exit_code(&o)
     };
     let spawns = spawner

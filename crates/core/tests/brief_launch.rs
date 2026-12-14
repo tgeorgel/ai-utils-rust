@@ -10,8 +10,9 @@ use ai_core::picker::Sessions;
 use ai_core::tree::Tree;
 use chrono::{Local, NaiveDateTime};
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
@@ -108,7 +109,11 @@ impl Fx {
             now,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let o = launch(&self.ctx, flag, brief, &deps, &mut out, &mut err);
+        let arg = brief.map(|p| BriefArg {
+            path: p,
+            as_typed: p.as_os_str(),
+        });
+        let o = launch(&self.ctx, flag, arg, &deps, &mut out, &mut err);
         (
             o,
             String::from_utf8(out).unwrap(),
@@ -530,4 +535,177 @@ fn symlink_in_run_to_elsewhere_aborts() {
     );
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
     assert!(spawner.0.borrow().is_empty());
+}
+
+/// Overrides `announce` and `list_hint`.
+struct Custom(Rec);
+impl BriefSpawner for Custom {
+    fn spawn(&self, l: &BriefLaunch) -> io::Result<()> {
+        self.0.spawn(l)
+    }
+    fn announce(&self, l: &BriefLaunch, _: &OsStr, _: &str, _: &Tree, out: &mut dyn Write) {
+        let _ = writeln!(out, "custom announce {}", l.session);
+    }
+    fn list_hint(&self, out: &mut dyn Write) {
+        let _ = writeln!(out, "custom hint");
+    }
+}
+
+/// `ready` refuses, printing `X`.
+#[derive(Default)]
+struct Refusing(RefCell<u32>, Rec);
+impl BriefSpawner for Refusing {
+    fn spawn(&self, l: &BriefLaunch) -> io::Result<()> {
+        self.1.spawn(l)
+    }
+    fn ready(&self, err: &mut dyn Write) -> Result<(), u8> {
+        *self.0.borrow_mut() += 1;
+        let _ = writeln!(err, "X");
+        Err(1)
+    }
+}
+
+fn run_all(fx: &Fx, flag: Option<&str>, spawner: &dyn BriefSpawner) -> (u8, String, String) {
+    let sessions = Live::default();
+    let deps = LaunchDeps {
+        sessions: &sessions,
+        spawner,
+        now,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let s = launch_all(&fx.ctx, flag, &deps, &mut out, &mut err);
+    (
+        s,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn announce_default_is_bash_text() {
+    let fx = Fx::new(CONFIG);
+    fx.put("briefs/a.md", "x\n", 100);
+    let (_, out, _) = fx.launch(None, None);
+    let t = fx.tasks();
+    assert_eq!(
+        out,
+        format!(
+            "Decomposing 'a' in tmux session 'ai-brief-alpha-a' (runner: alpha).\n\
+             Tasks will be stamped: ## Runner alpha\n\
+             Monitor : tmux attach -t ai-brief-alpha-a\n\
+             Result  : {}/backlog-for-review/ (review it, then move what you want into {}/inbox/)\n",
+            t.display(),
+            t.display()
+        )
+    );
+}
+
+#[test]
+fn custom_announce_replaces_lines() {
+    let fx = Fx::new(CONFIG);
+    fx.put("briefs/a.md", "x\n", 100);
+    fx.put("briefs/b.md", "x\n", 200);
+    let (_, out, _) = fx.launch_with(None, None, &Live::default(), &Custom(Rec::default()));
+    assert_eq!(out, "custom announce ai-brief-alpha-a\n");
+    let (s, out, _) = run_all(&fx, None, &Custom(Rec::default()));
+    assert_eq!(s, 0);
+    assert!(out.contains("custom announce ai-brief-alpha-b\n"));
+    assert!(out.contains("custom hint\n"));
+    assert!(!out.contains("List sessions : tmux ls"));
+    assert!(!out.contains("Decomposing"));
+    assert!(!out.contains("Monitor :"));
+}
+
+#[test]
+fn fan_out_ready_refusal() {
+    let fx = Fx::new(CONFIG);
+    fx.put("briefs/a.md", "x\n", 100);
+    fx.put("briefs/b.md", "x\n", 200);
+    let sp = Refusing::default();
+    let (s, out, err) = run_all(&fx, None, &sp);
+    assert_eq!((s, out.as_str(), err.as_str()), (1, "", "X\n"));
+    assert!(sp.1.0.borrow().is_empty());
+    assert!(fx.tasks().join("briefs/a.md").exists());
+    assert!(fx.tasks().join("briefs/b.md").exists());
+
+    let empty = Fx::new(CONFIG);
+    let sp = Refusing::default();
+    let (s, out, err) = run_all(&empty, None, &sp);
+    assert_eq!((s, out.as_str(), err.as_str()), (0, "", ""));
+    assert_eq!(*sp.0.borrow(), 0);
+}
+
+#[test]
+fn fan_out_empty_runner_flag() {
+    let fx = Fx::new(CONFIG);
+    let a = fx.put("briefs/a.md", "x\n", 100);
+    let b = fx.put("briefs/b.md", "x\n", 200);
+    let sp = Rec::default();
+    let (s, out, err) = run_all(&fx, Some(""), &sp);
+    assert_eq!(s, 0);
+    let msg = "ai-brief: 2: --runner requires a runner name\nFailed to launch: ";
+    assert_eq!(err, format!("{msg}{}\n{msg}{}\n", a.display(), b.display()));
+    let t = fx.tasks();
+    assert_eq!(
+        out,
+        format!(
+            "\n0 brief(s) launched in parallel, 2 failed to launch.\n\
+             List sessions : tmux ls\n\
+             Review queue  : {}/backlog-for-review/\n\
+             Review gate   : nothing runs until you move a task into {}/inbox/\n",
+            t.display(),
+            t.display()
+        )
+    );
+    assert!(sp.0.borrow().is_empty());
+    assert!(a.exists() && b.exists());
+}
+
+#[test]
+fn not_found_prints_as_typed() {
+    use ai_core::brief::decompose::{BriefDeps, DecomposeArgs, decompose};
+    use ai_core::notify::Notifier;
+    let fx = Fx::new(CONFIG);
+    let sessions = Live::default();
+    let spawner = Rec::default();
+    let deps = LaunchDeps {
+        sessions: &sessions,
+        spawner: &spawner,
+        now,
+    };
+    let abs = fx.tasks().join("x/b.md");
+    let arg = BriefArg {
+        path: &abs,
+        as_typed: OsStr::new("x/b.md"),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let o = launch(&fx.ctx, Some("alpha"), Some(arg), &deps, &mut out, &mut err);
+    assert_eq!(exit_code(&o), 1);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "Brief file not found: x/b.md\n"
+    );
+
+    struct Quiet;
+    impl Notifier for Quiet {
+        fn critical(&self, _: &str, _: &str) {}
+        fn normal(&self, _: &str, _: &str) {}
+    }
+    let bd = BriefDeps {
+        notifier: &Quiet,
+        now: &now,
+        local_time: &|_| chrono::DateTime::UNIX_EPOCH.fixed_offset(),
+    };
+    let args = DecomposeArgs {
+        brief_file: &abs,
+        brief_display: Some(OsStr::new("x/b.md")),
+        runner_flag: Some("alpha"),
+    };
+    let mut err = Vec::new();
+    let o = decompose(&fx.ctx, &args, &bd, &mut Vec::new(), &mut err);
+    assert_eq!(ai_core::brief::decompose::exit_code(&o), 1);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "Brief file not found: x/b.md\n"
+    );
 }

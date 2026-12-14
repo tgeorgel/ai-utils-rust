@@ -183,6 +183,7 @@ impl BriefSpawner for Decomposer<'_> {
         };
         let args = DecomposeArgs {
             brief_file: &l.brief_file,
+            brief_display: None,
             runner_flag: Some(&l.runner),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());

@@ -277,6 +277,7 @@ pub fn rust_side_at(
     };
     let args = DecomposeArgs {
         brief_file: path,
+        brief_display: None,
         runner_flag,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());

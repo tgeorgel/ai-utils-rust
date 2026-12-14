@@ -28,6 +28,7 @@ use crate::taskfile::model_from_task;
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
@@ -37,6 +38,8 @@ use tempfile::NamedTempFile;
 pub struct DecomposeArgs<'a> {
     /// The brief, as given (the launcher moved it into `run/`).
     pub brief_file: &'a Path,
+    /// The brief as typed, for `Brief file not found`; `None`: `brief_file`.
+    pub brief_display: Option<&'a OsStr>,
     /// `--runner NAME`; empty means absent.
     pub runner_flag: Option<&'a str>,
 }
@@ -212,7 +215,11 @@ pub fn decompose(
     let archive = tree.briefs_done().join(stem_file("", &brief_stem, ".md"));
 
     if !brief_file.is_file() {
-        let _ = writeln!(err, "Brief file not found: {}", brief_file.display());
+        let shown = args.brief_display.unwrap_or(brief_file.as_os_str());
+        let mut m = b"Brief file not found: ".to_vec();
+        m.extend_from_slice(shown.as_bytes());
+        m.push(b'\n');
+        let _ = err.write_all(&m);
         return DecomposeOutcome::NotFound;
     }
     let Some(decomp) = resolve_invocation_runner(ctx, args.runner_flag) else {
