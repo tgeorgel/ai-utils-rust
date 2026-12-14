@@ -1,5 +1,6 @@
 //! Desktop notifications.
 
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -15,20 +16,33 @@ pub trait Notifier {
 /// failures ignored.
 pub struct NotifySend;
 
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| {
-            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+/// [`NotifySend`] with `notify-send` looked up on `path` instead of the
+/// process `PATH`: `ai-scheduled`'s, which its `export PATH=` prefixes.
+pub struct NotifySendOn {
+    pub path: OsString,
 }
 
-fn notify_send(args: &[&str]) {
-    let Some(bin) = find_on_path("notify-send") else {
+fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).map(|d| d.join(name)).find(|p| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// `notify-send args`, looked up on `path` (`None`: the process `PATH`),
+/// which a given `path` also becomes in its environment, as bash's export.
+fn notify_send(path: Option<&OsStr>, args: &[&str]) {
+    let inherited = std::env::var_os("PATH");
+    let Some(lookup) = path.or(inherited.as_deref()) else {
         return;
     };
-    let _ = Command::new(bin)
+    let Some(bin) = find_on_path("notify-send", lookup) else {
+        return;
+    };
+    let mut cmd = Command::new(bin);
+    if let Some(p) = path {
+        cmd.env("PATH", p);
+    }
+    let _ = cmd
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -38,9 +52,18 @@ fn notify_send(args: &[&str]) {
 
 impl Notifier for NotifySend {
     fn critical(&self, title: &str, body: &str) {
-        notify_send(&["-u", "critical", title, body]);
+        notify_send(None, &["-u", "critical", title, body]);
     }
     fn normal(&self, title: &str, body: &str) {
-        notify_send(&[title, body]);
+        notify_send(None, &[title, body]);
+    }
+}
+
+impl Notifier for NotifySendOn {
+    fn critical(&self, title: &str, body: &str) {
+        notify_send(Some(&self.path), &["-u", "critical", title, body]);
+    }
+    fn normal(&self, title: &str, body: &str) {
+        notify_send(Some(&self.path), &[title, body]);
     }
 }

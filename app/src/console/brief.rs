@@ -17,9 +17,10 @@ use ai_core::picker::{Sessions, TmuxSessions};
 use chrono::NaiveDateTime;
 use laravel::console::command;
 
+use super::shared::{legacy_env, refuse, value};
 use crate::env::NativeEnv;
 use crate::legacy::io::finish;
-use crate::legacy::{LegacyEnv, absolute, local_time, now};
+use crate::legacy::{absolute, local_time, now};
 use crate::run::{NoSessions, SetsidBriefSpawner, TmuxBriefSpawner};
 
 /// bash `ai-brief`'s `usage`.
@@ -58,14 +59,6 @@ pub struct LegacyBriefs {
     /// child refuses (D4).
     pub runner: Option<String>,
     pub help: bool,
-}
-
-/// `${2:?msg}`: a missing or empty value stops bash with status 1 (D10).
-fn value(args: &[String], i: usize, script: &str, msg: &str) -> Result<String, (u8, String)> {
-    match args.get(i) {
-        Some(v) if !v.is_empty() => Ok(v.clone()),
-        _ => Err((1, format!("{script}: 2: {msg}\n"))),
-    }
 }
 
 /// bash `ai-brief`'s loop (l.46–80). `Err` is a refusal: the exit status
@@ -155,19 +148,6 @@ pub fn parse_legacy_briefs(args: &[String]) -> Result<LegacyBriefs, (u8, String)
         runner,
         help: false,
     })
-}
-
-/// The shim's environment, or its refusal printed.
-fn legacy_env(script: &str) -> Result<LegacyEnv, u8> {
-    LegacyEnv::from_process(script).map_err(|msg| {
-        let _ = writeln!(io::stderr().lock(), "{msg}");
-        1
-    })
-}
-
-fn refuse((status, msg): (u8, String)) -> u8 {
-    let _ = io::stderr().lock().write_all(msg.as_bytes());
-    status
 }
 
 /// Bash-compatible ai-brief, run through its shim (arguments after `--`).

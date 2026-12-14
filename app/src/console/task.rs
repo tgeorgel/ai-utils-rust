@@ -21,6 +21,7 @@ use ai_core::worktree::{prune_command, prune_isolated_worktrees};
 use chrono::NaiveDateTime;
 use laravel::console::command;
 
+use super::shared::{legacy_env, refuse};
 use crate::env::NativeEnv;
 use crate::legacy::io::finish;
 use crate::legacy::{LegacyEnv, absolute, local_time, now};
@@ -90,12 +91,9 @@ pub fn parse_legacy_task(args: &[String]) -> Result<LegacyTask, (u8, String)> {
     let mut runner = String::new();
     let mut task = String::new();
     let mut dry_run = false;
-    // `${2:?msg}`: a missing or empty value stops bash with status 1 (D8).
-    // `i` is the value's index, the option's own already passed.
-    let value = |i: usize, msg: &str| match args.get(i) {
-        Some(v) if !v.is_empty() => Ok(v.clone()),
-        _ => Err((1, format!("ai-task: 2: {msg}\n"))),
-    };
+    // `${2:?msg}` (D8): `i` is the value's index, the option's own
+    // already passed.
+    let value = |i: usize, msg: &str| super::shared::value(args, i, "ai-task", msg);
     let mut i = 0;
     while let Some(arg) = args.get(i) {
         let arg = arg.as_str();
@@ -155,19 +153,13 @@ async fn legacy_ai_task(
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     args: Vec<String>,
 ) -> u8 {
-    let env = match LegacyEnv::from_process("ai-task") {
+    let env = match legacy_env("ai-task") {
         Ok(env) => env,
-        Err(msg) => {
-            let _ = writeln!(io::stderr().lock(), "{msg}");
-            return finish(1);
-        }
+        Err(status) => return finish(status),
     };
     let parsed = match parse_legacy_task(&args) {
         Ok(parsed) => parsed,
-        Err((status, msg)) => {
-            let _ = io::stderr().lock().write_all(msg.as_bytes());
-            return finish(status);
-        }
+        Err(e) => return finish(refuse(e)),
     };
     let status = match &parsed.mode {
         Mode::Help => {

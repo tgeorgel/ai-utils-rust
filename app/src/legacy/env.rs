@@ -71,6 +71,20 @@ impl LegacyEnv {
         )
     }
 
+    /// `<home>/.local/bin:<PATH>`: bash `ai-scheduled`'s exported `PATH`
+    /// (D6).
+    pub fn jobs_path(&self) -> OsString {
+        crate::env::jobs_path(&self.home, self.path.as_ref())
+    }
+
+    /// [`ctx`](Self::ctx) with `cli_path` set to [`jobs_path`](Self::jobs_path).
+    pub fn ctx_for_jobs(&self) -> Ctx {
+        Ctx {
+            cli_path: Some(self.jobs_path()),
+            ..self.ctx()
+        }
+    }
+
     /// `$AI_RUNNER` (lossy); `None` when unset or empty, as `${AI_RUNNER:-}`
     /// tests it.
     pub fn ai_runner(&self) -> Option<String> {

@@ -48,6 +48,20 @@ impl NativeEnv {
         )
     }
 
+    /// `<home>/.local/bin:<PATH>`: what `jobs:run` looks its CLIs up on
+    /// (D6).
+    pub fn jobs_path(&self) -> OsString {
+        super::jobs_path(&self.home, self.path.as_ref())
+    }
+
+    /// [`ctx`](Self::ctx) with `cli_path` set to [`jobs_path`](Self::jobs_path).
+    pub fn ctx_for_jobs(&self) -> Ctx {
+        Ctx {
+            cli_path: Some(self.jobs_path()),
+            ..self.ctx()
+        }
+    }
+
     /// `~/.config/ai-utils/agents`: the agents root when `agents_root` is
     /// unset.
     pub fn default_agents_root(&self) -> PathBuf {

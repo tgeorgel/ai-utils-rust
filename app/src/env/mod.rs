@@ -43,6 +43,18 @@ pub(crate) fn ctx(
     }
 }
 
+/// `<home>/.local/bin`, then `:<path>` when `path` is set and non-empty:
+/// bash `ai-scheduled`'s `export PATH="$HOME/.local/bin:$PATH"`, spelled
+/// as core's call `PATH` (D6).
+pub(crate) fn jobs_path(home: &Path, path: Option<&OsString>) -> OsString {
+    let mut p = home.join(".local/bin").into_os_string();
+    if let Some(rest) = path.filter(|r| !r.is_empty()) {
+        p.push(":");
+        p.push(rest);
+    }
+    p
+}
+
 /// `HOME` when it is an absolute path, else `None`: the home under which
 /// boot may create `~/.config/ai-utils`. An empty or relative `HOME` would
 /// put it in the caller's cwd.
