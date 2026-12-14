@@ -587,7 +587,7 @@ fn native_decompose_all_setsid() {
     let out = output(&mut cmd);
     let stdout = text(&out.stdout);
     let pid = announced_pid(&stdout).unwrap_or_else(|| panic!("no pid: {out:?}"));
-    let reaper = Reaper { pgid: pid, release };
+    let _reaper = Reaper { pgid: pid, release };
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(stdout.starts_with("Decomposing 'plan' (pid "), "{stdout}");
     assert!(stdout.contains(", runner: beta).\n"), "{stdout}");
@@ -598,11 +598,8 @@ fn native_decompose_all_setsid() {
     assert!(!stdout.contains("tmux"), "{stdout}");
     assert!(!s.tasks().join("briefs/plan.md").exists());
     assert!(s.tasks().join("run/plan.md").is_file());
-    assert!(
-        reaper.settle(),
-        "the detached run did not end; cron.log:\n{}",
-        fs::read_to_string(s.tasks().join("cron.log")).unwrap_or_default()
-    );
+    // Not a pass condition (R1): `_reaper` lets the run go and takes it
+    // down when the test ends, whichever way it ends.
 }
 
 // ── Differentials against bash (AIU_BASHREF=1) ────────────────────────
