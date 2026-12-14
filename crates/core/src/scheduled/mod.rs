@@ -205,7 +205,16 @@ pub(crate) fn log(out: &mut dyn Write, msg: &str) {
 /// is no trailing `:`, whose empty entry would search the current
 /// directory.
 pub(crate) fn call_path(ctx: &Ctx, path: Option<&OsStr>) -> OsString {
-    let mut p = OsString::from(ctx.home.join(".local/bin").as_os_str());
+    jobs_path(&ctx.home, path)
+}
+
+/// `<home>/.local/bin`, then `:<path>` when `path` is set and non-empty:
+/// bash `ai-scheduled`'s `export PATH="$HOME/.local/bin:$PATH"`. The `PATH`
+/// of the calls and the mail command, and the one the app looks
+/// `notify-send` up on (D6). `path` is the inherited `PATH`, read by the
+/// caller.
+pub fn jobs_path(home: &Path, path: Option<&OsStr>) -> OsString {
+    let mut p = OsString::from(home.join(".local/bin").as_os_str());
     if let Some(rest) = path.filter(|r| !r.is_empty()) {
         p.push(":");
         p.push(rest);

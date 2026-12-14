@@ -1,7 +1,8 @@
 //! `ai-scheduled`: `legacy:ai-scheduled`, bash's sweep behind the shim
 //! (bash's argument loop by hand), and the native `jobs:run` on the
-//! `~/.config/ai-utils` layout. Both call `core`'s `jobs_run` with the CLIs
-//! looked up on `<home>/.local/bin:<PATH>` (D6).
+//! `~/.config/ai-utils` layout. Both call `core`'s `jobs_run`, which runs its
+//! calls on `<home>/.local/bin:<PATH>`; `notify-send` is looked up there
+//! too (D6).
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -122,7 +123,7 @@ async fn legacy_ai_scheduled(
         show_prompt: parsed.show_prompt,
     };
     finish(sweep(
-        &env.ctx_for_jobs(),
+        &env.ctx(),
         &args,
         env.path.as_deref(),
         env.jobs_path(),
@@ -163,7 +164,7 @@ async fn jobs_run_command(
         show_prompt,
     };
     finish(sweep(
-        &env.ctx_for_jobs(),
+        &env.ctx(),
         &args,
         env.path.as_deref(),
         env.jobs_path(),
