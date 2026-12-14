@@ -11,7 +11,7 @@ mod spawn;
 pub use grade::ExecGrader;
 pub use propose::{ExecProposalLauncher, NoProposals};
 pub use signals::{RunGuard, checkpoint, descendants, install_run_guard};
-pub use spawn::{NoSessions, SetsidSpawner, TmuxSpawner};
+pub use spawn::{NoSessions, SetsidBriefSpawner, SetsidSpawner, TmuxBriefSpawner, TmuxSpawner};
 
 use std::fs::File;
 use std::io;

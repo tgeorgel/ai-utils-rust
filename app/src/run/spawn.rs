@@ -4,12 +4,15 @@ use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ai_core::brief::launch::{BriefLaunch, BriefSpawner};
 use ai_core::picker::Sessions;
 use ai_core::queue::task_name;
 use ai_core::sweep::{Claimed, Spawner};
+use ai_core::tree::Tree;
 
 use super::detached;
 
@@ -23,34 +26,73 @@ pub struct TmuxSpawner {
     pub tasks_dir: OsString,
 }
 
-impl TmuxSpawner {
-    /// The command `bash -lc` runs.
-    fn line(&self, claimed: &Claimed) -> Vec<u8> {
-        let mut line = b"TASKS_DIR=".to_vec();
-        shell_word(&mut line, self.tasks_dir.as_bytes());
-        line.push(b' ');
-        shell_word(&mut line, self.self_bin.as_os_str().as_bytes());
-        line.extend_from_slice(b" --run ");
-        shell_word(&mut line, claimed.task_file.as_os_str().as_bytes());
-        line.extend_from_slice(b" --runner ");
-        shell_word(&mut line, claimed.runner.as_bytes());
-        line
+/// bash's line for `bash -lc`: `TASKS_DIR=<q> <self> --run <q> --runner <q>`.
+fn tmux_line(tasks_dir: &OsStr, self_bin: &Path, file: &Path, runner: &str) -> Vec<u8> {
+    let mut line = b"TASKS_DIR=".to_vec();
+    shell_word(&mut line, tasks_dir.as_bytes());
+    line.push(b' ');
+    shell_word(&mut line, self_bin.as_os_str().as_bytes());
+    line.extend_from_slice(b" --run ");
+    shell_word(&mut line, file.as_os_str().as_bytes());
+    line.extend_from_slice(b" --runner ");
+    shell_word(&mut line, runner.as_bytes());
+    line
+}
+
+/// `tmux new-session -d -s <session> bash -lc <line>`. tmux's status, as
+/// bash's `set -e` reads it: anything but 0 is an error. tmux prints its
+/// own message to the inherited stderr.
+fn tmux_new_session(session: &str, line: &[u8]) -> io::Result<()> {
+    let status = Command::new("tmux")
+        .args(["new-session", "-d", "-s", session, "bash", "-lc"])
+        .arg(OsStr::from_bytes(line))
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("tmux {status}")))
     }
 }
 
 impl Spawner for TmuxSpawner {
-    /// tmux's status, as bash's `set -e` reads it: anything but 0 is an
-    /// error. tmux prints its own message to the inherited stderr.
     fn spawn(&self, claimed: &Claimed) -> io::Result<()> {
-        let status = Command::new("tmux")
-            .args(["new-session", "-d", "-s", &claimed.session, "bash", "-lc"])
-            .arg(OsStr::from_bytes(&self.line(claimed)))
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!("tmux {status}")))
+        let line = tmux_line(
+            &self.tasks_dir,
+            &self.self_bin,
+            &claimed.task_file,
+            &claimed.runner,
+        );
+        tmux_new_session(&claimed.session, &line)
+    }
+}
+
+/// bash's brief launch: the same tmux line, running `ai-brief --run`.
+pub struct TmuxBriefSpawner {
+    /// `SELF_BIN` for `ai-brief`: [`crate::legacy::LegacyEnv::self_bin`].
+    pub self_bin: PathBuf,
+    /// `$TASKS_DIR` as typed.
+    pub tasks_dir: OsString,
+}
+
+impl BriefSpawner for TmuxBriefSpawner {
+    fn spawn(&self, l: &BriefLaunch) -> io::Result<()> {
+        let line = tmux_line(&self.tasks_dir, &self.self_bin, &l.brief_file, &l.runner);
+        tmux_new_session(&l.session, &line)
+    }
+
+    /// bash's `BRIEF_BIN` check (`[ -x ]`): an executable regular file.
+    fn ready(&self, err: &mut dyn Write) -> Result<(), u8> {
+        let ok = std::fs::metadata(&self.self_bin)
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            && rustix::fs::access(&self.self_bin, rustix::fs::Access::EXEC_OK).is_ok();
+        if ok {
+            return Ok(());
         }
+        let mut msg = b"ai-brief not found or not executable: ".to_vec();
+        msg.extend_from_slice(self.self_bin.as_os_str().as_bytes());
+        msg.push(b'\n');
+        let _ = err.write_all(&msg);
+        Err(1)
     }
 }
 
@@ -123,6 +165,67 @@ impl Spawner for SetsidSpawner {
         );
         let _ = writeln!(out, "Result  : {}/*_{name}.md", done_dir.display());
     }
+}
+
+/// The native `brief:decompose`: `<exe> brief:decompose --run <file>
+/// --runner <runner>` in its own session, as [`SetsidSpawner`] runs a task.
+pub struct SetsidBriefSpawner {
+    /// The `ai` binary.
+    pub exe: PathBuf,
+    pub tree: PathBuf,
+    /// The last child's pid, for [`BriefSpawner::announce`].
+    pid: Cell<Option<u32>>,
+}
+
+impl SetsidBriefSpawner {
+    pub fn new(exe: PathBuf, tree: PathBuf) -> SetsidBriefSpawner {
+        SetsidBriefSpawner {
+            exe,
+            tree,
+            pid: Cell::new(None),
+        }
+    }
+}
+
+impl BriefSpawner for SetsidBriefSpawner {
+    fn spawn(&self, l: &BriefLaunch) -> io::Result<()> {
+        let child = detached(&self.exe, &self.tree)?
+            .arg("brief:decompose")
+            .arg("--run")
+            .arg(&l.brief_file)
+            .arg("--runner")
+            .arg(&l.runner)
+            .spawn()?;
+        self.pid.set(Some(child.id()));
+        Ok(())
+    }
+
+    fn announce(
+        &self,
+        l: &BriefLaunch,
+        name: &OsStr,
+        stamp: &str,
+        tree: &Tree,
+        out: &mut dyn Write,
+    ) {
+        let pid = self
+            .pid
+            .get()
+            .map_or_else(|| "?".to_owned(), |p| p.to_string());
+        let mut head = b"Decomposing '".to_vec();
+        head.extend_from_slice(name.as_bytes());
+        head.extend_from_slice(format!("' (pid {pid}, runner: {}).\n", l.runner).as_bytes());
+        let _ = out.write_all(&head);
+        let _ = writeln!(out, "Tasks will be stamped: ## Runner {stamp}");
+        let _ = writeln!(
+            out,
+            "Result  : {review}/ (review it, then move what you want into {gate}/)",
+            gate = tree.inbox().display(),
+            review = tree.backlog_review().display(),
+        );
+    }
+
+    fn list_hint(&self, _out: &mut dyn Write) {}
 }
 
 /// No session is ever live: the native sweep's check when `tmux` is not on

@@ -17,14 +17,17 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ai_app::legacy::{LegacyEnv, local_time};
 use ai_app::run::{
-    ExecGrader, ExecProposalLauncher, NoProposals, NoSessions, SetsidSpawner, TmuxSpawner,
+    ExecGrader, ExecProposalLauncher, NoProposals, NoSessions, SetsidBriefSpawner, SetsidSpawner,
+    TmuxBriefSpawner, TmuxSpawner,
 };
+use ai_core::brief::launch::{BriefLaunch, BriefSpawner};
 use ai_core::ctx::Ctx;
 use ai_core::eval::{EvalArgs, EvalCode, WorktreeInputs};
 use ai_core::picker::Sessions;
 use ai_core::run::ProposalLauncher;
 use ai_core::run::grader::Grader;
 use ai_core::sweep::{Claimed, Spawner};
+use ai_core::tree::Tree;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 static STUBS: OnceLock<tempfile::TempDir> = OnceLock::new();
@@ -579,4 +582,179 @@ fn setsid_spawner_detaches() {
 fn no_sessions_is_never_live() {
     let _g = setup();
     assert!(!NoSessions.is_live("ai-beta-first"));
+}
+
+fn brief_launch(file: &Path, runner: &str, session: &str) -> BriefLaunch {
+    BriefLaunch {
+        brief_file: file.to_owned(),
+        runner: runner.to_owned(),
+        session: session.to_owned(),
+    }
+}
+
+#[test]
+fn brief_tmux_spawn_argv() {
+    let _g = setup();
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("tree/run/x.md");
+    let spawner = TmuxBriefSpawner {
+        self_bin: d.path().join("bin/ai-brief"),
+        tasks_dir: d.path().join("tree").into_os_string(),
+    };
+    spawner
+        .spawn(&brief_launch(&file, "beta", "ai-brief-beta-x"))
+        .unwrap();
+    let args = captured("ai-brief-beta-x");
+    let want = format!(
+        "TASKS_DIR={} {} --run {} --runner beta",
+        d.path().join("tree").display(),
+        d.path().join("bin/ai-brief").display(),
+        file.display()
+    );
+    let got: Vec<&[u8]> = args.iter().map(Vec::as_slice).collect();
+    assert_eq!(
+        got,
+        [
+            &b"new-session"[..],
+            b"-d",
+            b"-s",
+            b"ai-brief-beta-x",
+            b"bash",
+            b"-lc",
+            want.as_bytes()
+        ]
+    );
+}
+
+#[test]
+fn brief_tmux_line_round_trips_through_bash() {
+    let _g = setup();
+    let d = tempfile::tempdir().unwrap();
+    let tree = d.path().join("tree it's $HOME");
+    fs::create_dir_all(tree.join("run")).unwrap();
+    let file = tree.join("run/my brief's.md");
+    let rec = d.path().join("rec");
+    let self_bin = d.path().join("bin dir's/ai-brief");
+    fs::create_dir_all(self_bin.parent().unwrap()).unwrap();
+    executable(
+        &self_bin,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$TASKS_DIR\" \"$@\" > '{0}.tmp'; mv '{0}.tmp' '{0}'\n",
+            rec.display()
+        ),
+    );
+    let spawner = TmuxBriefSpawner {
+        self_bin,
+        tasks_dir: tree.clone().into_os_string(),
+    };
+    spawner
+        .spawn(&brief_launch(&file, "beta", "ai-brief-beta-rt"))
+        .unwrap();
+    let line = captured("ai-brief-beta-rt").pop().unwrap();
+    let scratch_home = d.path().join("home");
+    fs::create_dir_all(&scratch_home).unwrap();
+    let status = Command::new("bash")
+        .arg("-lc")
+        .arg(std::ffi::OsStr::from_bytes(&line))
+        .env_clear()
+        .env("HOME", &scratch_home)
+        .env("PATH", "/usr/bin:/bin")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        wait_for(&rec),
+        format!(
+            "{}\n--run\n{}\n--runner\nbeta\n",
+            tree.display(),
+            file.display()
+        )
+    );
+}
+
+#[test]
+fn brief_tmux_ready() {
+    let _g = setup();
+    let d = tempfile::tempdir().unwrap();
+    let bin = d.path().join("ai-brief");
+    plain(&bin, "#!/bin/sh\n");
+    let spawner = TmuxBriefSpawner {
+        self_bin: bin.clone(),
+        tasks_dir: d.path().as_os_str().to_owned(),
+    };
+    let mut err = Vec::new();
+    assert_eq!(spawner.ready(&mut err), Err(1));
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        format!("ai-brief not found or not executable: {}\n", bin.display())
+    );
+    executable(&bin, "#!/bin/sh\n");
+    let mut err = Vec::new();
+    assert_eq!(spawner.ready(&mut err), Ok(()));
+    assert!(err.is_empty());
+    // A directory is not an executable regular file.
+    let spawner = TmuxBriefSpawner {
+        self_bin: d.path().to_owned(),
+        tasks_dir: d.path().as_os_str().to_owned(),
+    };
+    assert_eq!(spawner.ready(&mut Vec::new()), Err(1));
+}
+
+#[test]
+fn setsid_brief_spawn() {
+    let _g = setup();
+    let d = tempfile::tempdir().unwrap();
+    let tree = d.path().join("tree");
+    fs::create_dir_all(tree.join("run")).unwrap();
+    let (exe, rec) = (d.path().join("ai"), d.path().join("rec"));
+    executable(
+        &exe,
+        &format!(
+            "#!/bin/sh\n{{ printf '%s\\n' \"$TASKS_DIR\" \"$*\"; ps -o pgid= -p $$ | tr -d ' '; echo $$; ls -l /proc/$$/fd/0 2>/dev/null | grep -c /dev/null; }} > '{0}.tmp'; mv '{0}.tmp' '{0}'\n",
+            rec.display()
+        ),
+    );
+    let file = tree.join("run/x.md");
+    let spawner = SetsidBriefSpawner::new(exe, tree.clone());
+    let l = brief_launch(&file, "beta", "ai-brief-beta-x");
+    spawner.spawn(&l).unwrap();
+    let got = wait_for(&rec);
+    let lines: Vec<&str> = got.lines().collect();
+    assert_eq!(
+        lines[..2],
+        [
+            &*tree.to_string_lossy(),
+            &*format!("brief:decompose --run {} --runner beta", file.display())
+        ]
+    );
+    assert_ne!(lines[2], our_pgid(), "setsid: its own process group");
+    assert_eq!(lines[2], lines[3], "a session leader: pgid == pid");
+    #[cfg(target_os = "linux")]
+    assert_eq!(lines[4], "1", "stdin is /dev/null");
+
+    let mut out = Vec::new();
+    spawner.announce(
+        &l,
+        std::ffi::OsStr::new("x"),
+        "beta",
+        &Tree::new(&tree),
+        &mut out,
+    );
+    let out = String::from_utf8(out).unwrap();
+    let rest = out
+        .strip_prefix("Decomposing 'x' (pid ")
+        .and_then(|r| r.split_once(", runner: beta).\n"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(rest.0, lines[3], "the child's pid");
+    assert_eq!(
+        rest.1,
+        format!(
+            "Tasks will be stamped: ## Runner beta\nResult  : {}/ (review it, then move what you want into {}/)\n",
+            Tree::new(&tree).backlog_review().display(),
+            Tree::new(&tree).inbox().display()
+        )
+    );
+    let mut hint = Vec::new();
+    spawner.list_hint(&mut hint);
+    assert!(hint.is_empty());
 }
