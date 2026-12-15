@@ -286,7 +286,10 @@ fn tasks_dir_as_typed() {
     fs::create_dir_all(&script).unwrap();
     // Verbatim when set: a relative path stays relative.
     let typed = legacy_env(&script, &home, Some(Path::new("rel/../tree")));
-    assert_eq!(typed.tasks_dir_as_typed(&typed.ctx().cfg), OsString::from("rel/../tree"));
+    assert_eq!(
+        typed.tasks_dir_as_typed(&typed.ctx().cfg),
+        OsString::from("rel/../tree")
+    );
     // Empty is unset: the config's, else <home>/tasks.
     let empty = legacy_env(&script, &home, Some(Path::new("")));
     assert_eq!(
@@ -295,7 +298,10 @@ fn tasks_dir_as_typed() {
     );
     fs::write(script.join("config"), "tasks_dir=/elsewhere/t\n").unwrap();
     let unset = legacy_env(&script, &home, None);
-    assert_eq!(unset.tasks_dir_as_typed(&unset.ctx().cfg), OsString::from("/elsewhere/t"));
+    assert_eq!(
+        unset.tasks_dir_as_typed(&unset.ctx().cfg),
+        OsString::from("/elsewhere/t")
+    );
 }
 
 struct GradeFx {

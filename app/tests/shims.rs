@@ -109,9 +109,6 @@ fn bash_only_pinned() {
             root.join("reference/ai-utils/tests").join(name).is_file(),
             "{name} is not in reference/ai-utils/tests/"
         );
-        assert!(
-            !gates.lines().any(|g| g == name),
-            "{name} is in gates.txt"
-        );
+        assert!(!gates.lines().any(|g| g == name), "{name} is in gates.txt");
     }
 }

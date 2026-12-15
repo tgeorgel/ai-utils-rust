@@ -328,13 +328,7 @@ fn run_task(env: &LegacyEnv, task: &str, parsed: &LegacyTask) -> u8 {
         bin: env.eval_bin(),
         tmp_dir: env.tmp_dir(),
     };
-    guarded_run(
-        &ctx,
-        task,
-        parsed.runner.as_deref(),
-        &proposals,
-        &grader,
-    )
+    guarded_run(&ctx, task, parsed.runner.as_deref(), &proposals, &grader)
 }
 
 /// One run of `task` (as typed), under the run guard (D7) from before the
