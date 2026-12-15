@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Run the bash test files of reference/ai-utils, unchanged, against a copy of
 # the bash tree in which every script of ported.txt is replaced by its shim
-# (shims/<script>), which execs the Rust `ai` binary.
+# (shims/<script>), which execs the Rust `ai` binary. The files named in
+# bash-only.txt (white-box tests that cut functions out of a script's source,
+# which a shim does not have) run instead on an untouched copy of the bash
+# tree and print `<file> ok (bash)` or `<file> FAIL (bash)`; a name there with
+# no test file makes the run exit 2.
 #
 #   tests/parity/run [--ai PATH]
 #
@@ -49,6 +53,18 @@ cp -R "$ref/." "$tree/"
 rm -rf "$tree/.git"
 find "$tree" -name __pycache__ -type d -prune -exec rm -rf {} +
 
+# The untouched copy, taken before any shim is swapped in. Each name of
+# bash-only.txt (text before the first two-space `  # `) must be a test file.
+bash_tree="$scratch/ai-utils-bash"
+cp -R "$tree" "$bash_tree"
+bash_only=()
+while IFS= read -r line || [ -n "$line" ]; do
+  [ -n "$line" ] || continue
+  name="${line%%  #*}"
+  [ -f "$tree/tests/$name" ] || { echo "parity: bash-only.txt names $name, which is no test file" >&2; exit 2; }
+  bash_only+=("$name")
+done < "$here/bash-only.txt"
+
 while IFS= read -r script || [ -n "$script" ]; do
   [ -n "$script" ] || continue
   [ -f "$repo/shims/$script" ] || { echo "parity: no shim for $script" >&2; exit 2; }
@@ -65,8 +81,11 @@ export PATH="$scratch/bin:$PATH"
 
 status=0
 ran=()
-shopt -s nullglob
-for test in "$tree"/tests/test_*; do
+is_bash_only() { local n; for n in ${bash_only[@]+"${bash_only[@]}"}; do [ "$n" = "$1" ] && return 0; done; return 1; }
+
+# run_test <tree> <test path> <label suffix>
+run_test() {
+  local tree="$1" test="$2" suffix="$3" name run log ok pid
   name="$(basename "$test")"
   run="$scratch/run-$name"
   mkdir -p "$run/home" "$run/tasks"
@@ -77,7 +96,7 @@ for test in "$tree"/tests/test_*; do
     *.py) cmd=(python3 -I -m unittest discover -s "$tree/tests" -t "$tree/tests" -p "$name") ;;
     *.sh) cmd=(bash "$test") ;;
     *) echo "$name FAIL (unknown test kind)"; echo "parity: unknown test kind $name" >&2
-       status=1; continue ;;
+       status=1; return 0 ;;
   esac
   ran+=("$name")
   ok=1
@@ -103,12 +122,21 @@ for test in "$tree"/tests/test_*; do
     ok=0
   fi
   if [ "$ok" = 1 ]; then
-    echo "$name ok"
+    echo "$name ok$suffix"
   else
     status=1
-    if grep -qxF "$name" "$here/gates.txt"; then echo "$name FAIL (gate)"; else echo "$name FAIL"; fi
+    if grep -qxF "$name" "$here/gates.txt"; then echo "$name FAIL (gate)$suffix"; else echo "$name FAIL$suffix"; fi
     sed "s/^/  $name: /" "$log" >&2
   fi
+}
+
+shopt -s nullglob
+for test in "$tree"/tests/test_*; do
+  is_bash_only "$(basename "$test")" && continue
+  run_test "$tree" "$test" ""
+done
+for name in ${bash_only[@]+"${bash_only[@]}"}; do
+  run_test "$bash_tree" "$bash_tree/tests/$name" " (bash)"
 done
 shopt -u nullglob
 

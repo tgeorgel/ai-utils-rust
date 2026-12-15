@@ -2,3 +2,4 @@ test_ask.sh
 test_task_picker.py
 test_propose_launch.sh
 test_codex.py
+test_operator_routes.py

@@ -1,0 +1,2 @@
+test_criteria_lint.sh  # cuts lint_task_criteria out of ai-brief's source; a shim has none (1c-3 U1)
+test_brief_criteria.py  # cuts brief_criteria_issues out of ai-brief's source; its black-box case is shim_run_rejects_draft_like_brief_criteria (1c-3 U1)

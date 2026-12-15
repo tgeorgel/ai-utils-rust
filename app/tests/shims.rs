@@ -80,3 +80,38 @@ fn ported_list_is_the_shims() {
         "ported.txt names scripts with no shim: {unshimmed:?}"
     );
 }
+
+/// `tests/parity/bash-only.txt` names exactly the two white-box brief files
+/// that cut functions out of `ai-brief`'s source (user decision U1): each with
+/// a non-empty `  # <reason>`, each present in the reference tests, neither a
+/// gate (a gate runs on the mixed tree).
+#[test]
+fn bash_only_pinned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let list = fs::read_to_string(root.join("tests/parity/bash-only.txt")).expect("bash-only.txt");
+    let gates = fs::read_to_string(root.join("tests/parity/gates.txt")).expect("gates.txt");
+    let mut names = Vec::new();
+    for line in list.lines().filter(|l| !l.is_empty()) {
+        let (name, reason) = line
+            .split_once("  # ")
+            .unwrap_or_else(|| panic!("no `  # <reason>` on {line:?}"));
+        assert!(!reason.trim().is_empty(), "empty reason on {name}");
+        assert!(
+            !name.contains(char::is_whitespace),
+            "name with whitespace: {name:?}"
+        );
+        names.push(name.to_string());
+    }
+    names.sort();
+    assert_eq!(names, ["test_brief_criteria.py", "test_criteria_lint.sh"]);
+    for name in &names {
+        assert!(
+            root.join("reference/ai-utils/tests").join(name).is_file(),
+            "{name} is not in reference/ai-utils/tests/"
+        );
+        assert!(
+            !gates.lines().any(|g| g == name),
+            "{name} is in gates.txt"
+        );
+    }
+}
