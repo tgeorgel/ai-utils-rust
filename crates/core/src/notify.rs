@@ -31,11 +31,14 @@ fn find_on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
 /// `notify-send args`, looked up on `path` (`None`: the process `PATH`),
 /// which a given `path` also becomes in its environment, as bash's export.
 fn notify_send(path: Option<&OsStr>, args: &[&str]) {
-    let inherited = std::env::var_os("PATH");
-    let Some(lookup) = path.or(inherited.as_deref()) else {
+    // Only `NotifySend` (`None`) reads the process `PATH`.
+    let Some(lookup) = path
+        .map(OsStr::to_os_string)
+        .or_else(|| std::env::var_os("PATH"))
+    else {
         return;
     };
-    let Some(bin) = find_on_path("notify-send", lookup) else {
+    let Some(bin) = find_on_path("notify-send", &lookup) else {
         return;
     };
     let mut cmd = Command::new(bin);
