@@ -140,10 +140,10 @@ impl LegacyEnv {
 
     /// bash's `$TASKS_DIR` once `lib.sh` has set it: the variable verbatim
     /// when set and non-empty, else the tree the config or `HOME` gives.
-    /// Not canonicalised: the tmux line hands it on as typed.
-    pub fn tasks_dir_as_typed(&self) -> OsString {
-        let cfg = Config::load_with_home(&self.script_dir.join("config"), &self.home);
-        tasks_dir_from(self.tasks_env.clone(), &cfg, &self.home).into_os_string()
+    /// Not canonicalised: the tmux line hands it on as typed. `cfg` is
+    /// the config `ctx()` loaded (loaded once, its warnings printed once).
+    pub fn tasks_dir_as_typed(&self, cfg: &Config) -> OsString {
+        tasks_dir_from(self.tasks_env.clone(), cfg, &self.home).into_os_string()
     }
 }
 

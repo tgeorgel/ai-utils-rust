@@ -11,7 +11,8 @@
 
 mod support;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -28,13 +29,22 @@ fn args(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| (*s).to_owned()).collect()
 }
 
+fn os_args(a: &[&str]) -> Vec<OsString> {
+    a.iter().map(OsString::from).collect()
+}
+
 fn brief(run: bool, runner: Option<&str>, file: Option<&str>) -> LegacyBrief {
     LegacyBrief {
         run,
         runner: runner.map(str::to_owned),
-        brief: file.map(str::to_owned),
+        brief: file.map(OsString::from),
         help: false,
     }
+}
+
+/// `a<0xff>.md`: a brief name that is not UTF-8.
+fn non_utf8_name() -> OsString {
+    OsStr::from_bytes(b"a\xff.md").to_os_string()
 }
 
 fn brief_help() -> LegacyBrief {
@@ -116,7 +126,107 @@ fn parse_legacy_brief_cases() {
         ),
     ];
     for (input, want) in rows {
-        assert_eq!(parse_legacy_brief(&args(&input)), want, "{input:?}");
+        assert_eq!(parse_legacy_brief(&os_args(&input)), want, "{input:?}");
+    }
+}
+
+/// bash passes a brief's bytes through: a non-UTF-8 `--run` value or
+/// positional is kept as given; any other non-UTF-8 word is read lossily.
+#[test]
+fn parse_legacy_brief_non_utf8() {
+    let name = non_utf8_name();
+    let run = parse_legacy_brief(&[OsString::from("--run"), name.clone()]).unwrap();
+    assert!(run.run);
+    assert_eq!(run.brief.as_deref(), Some(name.as_os_str()));
+    let positional = parse_legacy_brief(std::slice::from_ref(&name)).unwrap();
+    assert!(!positional.run);
+    assert_eq!(positional.brief.as_deref(), Some(name.as_os_str()));
+    let mut extra = OsString::from("--x");
+    extra.push(&name);
+    assert_eq!(
+        parse_legacy_brief(&[extra]),
+        Err((1, format!("Unknown option: --xa\u{FFFD}.md\n{BRIEF_USAGE}")))
+    );
+}
+
+/// A non-UTF-8 brief argument reaches core (here: not found, named as
+/// typed, status 1) instead of the framework's usage error (status 2), on
+/// the native command and through the shim.
+#[test]
+fn non_utf8_brief_argument_reaches_core() {
+    let s = picker("default_runner=alpha\n");
+    s.put("home/.config/ai-utils/config", "default_runner=alpha\n");
+    s.put("home/.config/ai-utils/providers/alpha.sh", &noop_provider());
+    let ai = Path::new(env!("CARGO_BIN_EXE_ai"));
+    let name = non_utf8_name();
+    let mut want = b"Brief file not found: ".to_vec();
+    want.extend_from_slice(name.as_bytes());
+    want.push(b'\n');
+    let cmds: [(&str, Command); 4] = [
+        ("native --run", {
+            let mut c = s.command(ai, &["brief:decompose", "--run"]);
+            c.arg(&name);
+            c
+        }),
+        ("native positional", {
+            let mut c = s.command(ai, &["brief:decompose"]);
+            c.arg(&name);
+            c
+        }),
+        ("shim --run", {
+            let mut c = s.script("ai-brief", &["--run"]);
+            c.arg(&name);
+            c
+        }),
+        ("shim positional", {
+            let mut c = s.script("ai-brief", &[]);
+            c.arg(&name);
+            c
+        }),
+    ];
+    for (label, mut cmd) in cmds {
+        let out = output(&mut cmd);
+        assert_eq!(out.status.code(), Some(1), "{label}: {out:?}");
+        assert_eq!(out.stderr, want, "{label}");
+    }
+    assert_eq!(s.tmux_capture(), "");
+}
+
+/// A brief whose name is not UTF-8, auto-picked into `run/`, decomposes
+/// through what the launch starts (`brief:decompose --run` and the shim's
+/// `--run`) instead of being stranded there. Linux only: macOS file
+/// systems refuse such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_brief_run_decomposes() {
+    let name = non_utf8_name();
+    let ai = Path::new(env!("CARGO_BIN_EXE_ai"));
+    let native = Scratch::bare("");
+    native.put("home/.config/ai-utils/config", CRITERIA_CONFIG);
+    let shim = Scratch::new(&["ai-brief"], CRITERIA_CONFIG);
+    let runs = [
+        (&native, "home/.config/ai-utils/providers", true),
+        (&shim, "app/providers", false),
+    ];
+    for (s, providers, is_native) in runs {
+        let example = criteria_tree(s, providers, &draft("- `test -f report.md` succeeds"), "");
+        let file = s.tasks().join("run").join(&name);
+        fs::rename(&example, &file).unwrap();
+        let mut cmd = if is_native {
+            s.command(ai, &["brief:decompose", "--run"])
+        } else {
+            s.script("ai-brief", &["--run"])
+        };
+        cmd.arg(&file).args(["--runner", "fake"]);
+        let out = output(with_fixtures(s, &mut cmd));
+        assert_eq!(out.status.code(), Some(0), "native={is_native}: {out:?}");
+        let tasks = s.tasks();
+        assert_eq!(
+            md_in(&tasks.join("backlog-for-review")),
+            vec![NAME.to_owned()]
+        );
+        assert!(tasks.join("briefs/done").join(&name).is_file());
+        assert!(!file.exists());
     }
 }
 

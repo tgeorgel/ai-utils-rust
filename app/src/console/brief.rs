@@ -4,7 +4,7 @@
 //! calls one of `core`'s entry points: the launch, the fan-out or the
 //! decomposition run.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::SystemTime;
@@ -46,8 +46,9 @@ pub struct LegacyBrief {
     pub run: bool,
     /// `RUNNER_FLAG` as last set; `Some("")` from `--runner=`.
     pub runner: Option<String>,
-    /// `BRIEF_ARG` as typed; `None` when it stayed empty.
-    pub brief: Option<String>,
+    /// `BRIEF_ARG` as typed, bytes kept (a brief's file name need not be
+    /// UTF-8); `None` when it stayed empty.
+    pub brief: Option<OsString>,
     /// `-h`/`--help`.
     pub help: bool,
 }
@@ -63,13 +64,19 @@ pub struct LegacyBriefs {
 
 /// bash `ai-brief`'s loop (l.46–80). `Err` is a refusal: the exit status
 /// and the exact stderr text. Help is returned as soon as it is seen.
-pub fn parse_legacy_brief(args: &[String]) -> Result<LegacyBrief, (u8, String)> {
+///
+/// The arguments are bytes, as bash's: the brief (`--run`'s value or the
+/// positional) is kept as given, so a launch can hand on a brief whose name
+/// is not UTF-8. Any other non-UTF-8 word (a runner, an unknown option) is
+/// read lossily.
+pub fn parse_legacy_brief(args: &[OsString]) -> Result<LegacyBrief, (u8, String)> {
     let mut run = false;
     let mut runner = None;
-    let mut brief = String::new();
+    let mut brief = OsString::new();
     let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        let arg = arg.as_str();
+    while let Some(raw) = args.get(i) {
+        let lossy = raw.to_string_lossy();
+        let arg = lossy.as_ref();
         i += 1;
         match arg {
             "--run" => {
@@ -78,12 +85,8 @@ pub fn parse_legacy_brief(args: &[String]) -> Result<LegacyBrief, (u8, String)> 
                 i += 1;
             }
             "--runner" => {
-                runner = Some(value(
-                    args,
-                    i,
-                    "ai-brief",
-                    "--runner requires a runner name",
-                )?);
+                let name = value(args, i, "ai-brief", "--runner requires a runner name")?;
+                runner = Some(name.to_string_lossy().into_owned());
                 i += 1;
             }
             "-h" | "--help" => {
@@ -102,7 +105,7 @@ pub fn parse_legacy_brief(args: &[String]) -> Result<LegacyBrief, (u8, String)> 
                 if !brief.is_empty() {
                     return Err((1, format!("Unexpected extra argument: {a}\n")));
                 }
-                brief = a.to_owned();
+                brief = raw.clone();
             }
         }
     }
@@ -153,9 +156,10 @@ pub fn parse_legacy_briefs(args: &[String]) -> Result<LegacyBriefs, (u8, String)
 /// Bash-compatible ai-brief, run through its shim (arguments after `--`).
 #[command("legacy:ai-brief")]
 async fn legacy_ai_brief(
-    /// The arguments of `ai-brief`, verbatim.
+    /// The arguments of `ai-brief`, verbatim (bytes: a brief's name need
+    /// not be UTF-8).
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    args: Vec<String>,
+    args: Vec<OsString>,
 ) -> u8 {
     let env = match legacy_env("ai-brief") {
         Ok(env) => env,
@@ -178,7 +182,7 @@ async fn legacy_ai_brief(
     }
     let spawner = TmuxBriefSpawner {
         self_bin: env.self_bin("ai-brief"),
-        tasks_dir: env.tasks_dir_as_typed(),
+        tasks_dir: env.tasks_dir_as_typed(&ctx.cfg),
     };
     finish(launch_one(
         &ctx,
@@ -209,12 +213,13 @@ async fn legacy_ai_briefs(
         return finish(0);
     }
     // In-process fan-out (D5); the tmux line still names `ai-brief`.
+    let ctx = env.ctx();
     let spawner = TmuxBriefSpawner {
         self_bin: env.self_bin("ai-brief"),
-        tasks_dir: env.tasks_dir_as_typed(),
+        tasks_dir: env.tasks_dir_as_typed(&ctx.cfg),
     };
     finish(launch_every(
-        &env.ctx(),
+        &ctx,
         &spawner,
         &TmuxSessions,
         parsed.runner.as_deref(),
@@ -228,7 +233,7 @@ async fn legacy_ai_briefs(
 async fn brief_decompose(
     /// A brief file to decompose instead of the oldest in `briefs/`.
     #[arg(conflicts_with_all = ["all", "run"])]
-    brief: Option<String>,
+    brief: Option<OsString>,
     /// Decompose every brief in `briefs/`, each in its own run.
     #[arg(long, conflicts_with = "run")]
     all: bool,
@@ -237,7 +242,7 @@ async fn brief_decompose(
     runner: Option<String>,
     /// Internal: decompose FILE in this process (what a launch starts).
     #[arg(long, hide = true, value_name = "FILE")]
-    run: Option<String>,
+    run: Option<OsString>,
 ) -> u8 {
     let env = NativeEnv::from_process();
     let ctx = env.ctx();
@@ -277,14 +282,14 @@ fn launch_one(
     spawner: &dyn BriefSpawner,
     sessions: &dyn Sessions,
     runner: Option<&str>,
-    brief: Option<&str>,
+    brief: Option<&OsStr>,
 ) -> u8 {
     // bash tests the argument from its cwd; core wants it absolute. The
     // argument as typed is kept for the message.
     let path = brief.map(|b| absolute(Path::new(b)));
     let arg = brief.zip(path.as_deref()).map(|(b, p)| BriefArg {
         path: p,
-        as_typed: OsStr::new(b),
+        as_typed: b,
     });
     let deps = LaunchDeps {
         sessions,
@@ -315,7 +320,7 @@ fn launch_every(
 }
 
 /// `--run FILE`: the decomposition, `file` as typed.
-fn run_brief(ctx: &Ctx, file: &str, runner: Option<&str>) -> u8 {
+fn run_brief(ctx: &Ctx, file: &OsStr, runner: Option<&str>) -> u8 {
     let brief_file = absolute(Path::new(file));
     let deps = BriefDeps {
         notifier: &NotifySend,
@@ -324,7 +329,7 @@ fn run_brief(ctx: &Ctx, file: &str, runner: Option<&str>) -> u8 {
     };
     let args = DecomposeArgs {
         brief_file: &brief_file,
-        brief_display: Some(OsStr::new(file)),
+        brief_display: Some(file),
         runner_flag: runner,
     };
     let outcome = {

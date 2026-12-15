@@ -3,9 +3,9 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use ai_core::config::{Config, config_path_from};
+use ai_core::config::config_path_from;
 use ai_core::ctx::Ctx;
 
 use crate::legacy::is_executable;
@@ -58,20 +58,6 @@ impl NativeEnv {
     /// unset.
     pub fn default_agents_root(&self) -> PathBuf {
         self.home.join(".config/ai-utils/agents")
-    }
-
-    /// D7: a relative `agents_root` from the config, refused by the
-    /// native `agent:*` commands (the binary does not depend on its cwd).
-    /// The text to print, with status 1; `None` when the key is unset,
-    /// empty or absolute.
-    pub fn agents_root_error(&self) -> Option<String> {
-        let cfg = Config::load_with_home(
-            &config_path_from(self.config_env.clone(), &self.home),
-            &self.home,
-        );
-        let root = cfg.get("agents_root").filter(|v| !v.is_empty())?;
-        (!Path::new(root).is_absolute())
-            .then(|| format!("agents_root must be an absolute path: {root}"))
     }
 
     /// The running `ai` binary: what a native sweep starts `task:exec` with.

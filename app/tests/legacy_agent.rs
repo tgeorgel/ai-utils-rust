@@ -339,6 +339,35 @@ fn native_relative_agents_root_refused() {
     }
 }
 
+/// A native agent command loads the config once: a malformed line warns
+/// once, not once for D7's check and again for the run.
+#[test]
+fn native_config_warning_printed_once() {
+    let s = Scratch::bare("");
+    agents(&s, "home/agents");
+    let root = s.path("home/agents");
+    s.put(
+        "home/.config/ai-utils/config",
+        &format!("not a config line\nagents_root={}\n", root.display()),
+    );
+    let ai = Path::new(env!("CARGO_BIN_EXE_ai"));
+    let cases: [&[&str]; 4] = [
+        &["agent:list"],
+        &["agent:validate"],
+        &["agent:ask", "--context", "nobody", "hi"],
+        &["agent:ask"],
+    ];
+    for argv in cases {
+        let out = output(&mut s.command(ai, argv));
+        let err = text(&out.stderr);
+        assert_eq!(
+            err.matches("config:1: not understood, ignored").count(),
+            1,
+            "{argv:?}: {err}"
+        );
+    }
+}
+
 // ── Read-only ─────────────────────────────────────────────────────────
 
 /// Every entry under `root`, relative, sorted, with its mtime and (for a

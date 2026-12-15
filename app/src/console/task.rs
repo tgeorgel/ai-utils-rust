@@ -267,12 +267,13 @@ fn prune(ctx: &Ctx) -> u8 {
 /// in a detached tmux session; with `--dry-run`, only say what it would
 /// claim.
 fn launch(env: &LegacyEnv, parsed: &LegacyTask) -> u8 {
+    let ctx = env.ctx();
     let spawner = TmuxSpawner {
         self_bin: env.self_bin("ai-task"),
-        tasks_dir: env.tasks_dir_as_typed(),
+        tasks_dir: env.tasks_dir_as_typed(&ctx.cfg),
     };
     sweep_with(
-        &env.ctx(),
+        &ctx,
         &spawner,
         &TmuxSessions,
         parsed.runner.as_deref(),
@@ -318,16 +319,17 @@ fn sweep_with(
 /// `--run FILE`: one run, graded by the `ai-eval` executable (U2), its
 /// proposal launched by `ai-propose` (D6).
 fn run_task(env: &LegacyEnv, task: &str, parsed: &LegacyTask) -> u8 {
+    let ctx = env.ctx();
     let proposals = ExecProposalLauncher {
         bin: env.propose_bin(),
-        tree: PathBuf::from(env.tasks_dir_as_typed()),
+        tree: PathBuf::from(env.tasks_dir_as_typed(&ctx.cfg)),
     };
     let grader = ExecGrader {
         bin: env.eval_bin(),
         tmp_dir: env.tmp_dir(),
     };
     guarded_run(
-        &env.ctx(),
+        &ctx,
         task,
         parsed.runner.as_deref(),
         &proposals,

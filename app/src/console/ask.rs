@@ -9,6 +9,7 @@ use ai_core::ask::{AskArgs, AskDeps, USAGE, run};
 use ai_core::ctx::Ctx;
 use laravel::console::command;
 
+use super::shared::native_agents_ctx;
 use crate::env::NativeEnv;
 use crate::legacy::io::{finish, read_stdin, stderr_is_tty, stdin_is_tty};
 use crate::legacy::{LegacyEnv, local_time, now};
@@ -121,12 +122,12 @@ async fn agent_ask(
 ) -> u8 {
     let env = NativeEnv::from_process();
     // D7: a relative `agents_root` is refused before core runs.
-    if let Some(msg) = env.agents_root_error() {
-        let _ = writeln!(io::stderr().lock(), "{msg}");
-        return finish(1);
-    }
+    let ctx = match native_agents_ctx(&env) {
+        Ok(ctx) => ctx,
+        Err(status) => return finish(status),
+    };
     ask(
-        &env.ctx(),
+        &ctx,
         &env.default_agents_root(),
         agent.as_deref(),
         &question.join(" "),

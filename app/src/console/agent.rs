@@ -14,7 +14,7 @@ use ai_core::agents::{agents_dir, list, publish_plan, show, validate};
 use ai_core::ctx::Ctx;
 use laravel::console::command;
 
-use super::shared::{legacy_env, refuse, value};
+use super::shared::{legacy_env, native_agents_ctx, refuse, value};
 use crate::env::NativeEnv;
 use crate::legacy::io::finish;
 use crate::legacy::now;
@@ -166,11 +166,10 @@ async fn agent_publish_plan(
 /// A native view: D7's refusal first, then core on the native layout.
 fn native(mode: &AgentMode) -> u8 {
     let env = NativeEnv::from_process();
-    if let Some(msg) = env.agents_root_error() {
-        let _ = writeln!(io::stderr().lock(), "{msg}");
-        return finish(1);
+    match native_agents_ctx(&env) {
+        Ok(ctx) => finish(view(&ctx, &env.default_agents_root(), mode)),
+        Err(status) => finish(status),
     }
-    finish(view(&env.ctx(), &env.default_agents_root(), mode))
 }
 
 /// `agents_dir` once (its warning, once), then the mode, on the process
