@@ -460,7 +460,8 @@ fn propose_tree(config: &str, eval: Option<&str>) -> Scratch {
                done\n\
              fi\n\
              mv '{state}.tmp' '{state}'\n\
-             echo \"$1\" > '{rec}'\n",
+             echo \"$1\" > '{rec}.tmp'\n\
+             mv '{rec}.tmp' '{rec}'\n",
             state = state.display(),
             lock = lock.display(),
             rec = rec.display(),
