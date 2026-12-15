@@ -1,0 +1,2 @@
+#!/bin/sh
+AI_SCRIPT_DIR="$(dirname "$(realpath "$0")")" exec ai legacy:ai-agent -- "$@"

@@ -1,5 +1,6 @@
 //! Console commands, discovered by `configure()`.
 
+pub mod agent;
 pub mod ask;
 pub mod brief;
 pub mod eval;

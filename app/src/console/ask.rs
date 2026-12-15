@@ -120,6 +120,11 @@ async fn agent_ask(
     question: Vec<String>,
 ) -> u8 {
     let env = NativeEnv::from_process();
+    // D7: a relative `agents_root` is refused before core runs.
+    if let Some(msg) = env.agents_root_error() {
+        let _ = writeln!(io::stderr().lock(), "{msg}");
+        return finish(1);
+    }
     ask(
         &env.ctx(),
         &env.default_agents_root(),

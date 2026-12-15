@@ -4,3 +4,4 @@ ai-eval
 ai-brief
 ai-briefs
 ai-scheduled
+ai-agent
